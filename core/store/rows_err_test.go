@@ -139,6 +139,10 @@ func TestRetentionListsReportAShortRead(t *testing.T) {
 			keys, err := s.ListAttachmentStorageKeysByTicket(1)
 			return len(keys), err
 		}},
+		{"ListAttachmentStorageKeysByUser", "ticket_attachments", func(s *PostgresStore) (int, error) {
+			keys, err := s.ListAttachmentStorageKeysByUser("u1")
+			return len(keys), err
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

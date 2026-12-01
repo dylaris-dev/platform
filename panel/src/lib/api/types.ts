@@ -40,6 +40,10 @@ export interface User {
     canDeleteServers?: boolean;
     canChangeResources?: boolean;
     supportTeam?: string;
+    // Effective ticket rights, on the caller's own profile only. Not derivable
+    // from role: a panel role grants them too.
+    isSupport?: boolean;
+    canManageTickets?: boolean;
     // Per-user modpack authoring gate. Optional for forward-compat
     // with older API responses; the current backend always populates it.
     canCreateModpacks?: boolean;

@@ -1246,10 +1246,23 @@ func (s *PostgresStore) ListTicketStaffIDs() ([]string, error) {
 // attachment on a ticket so the handler can DeletePath() the file blobs
 // after the rows are gone. Empty/duplicate keys are skipped.
 func (s *PostgresStore) ListAttachmentStorageKeysByTicket(ticketID int) ([]string, error) {
-	rows, err := s.db.Query(
+	return s.attachmentStorageKeys(
 		`SELECT storage_key FROM ticket_attachments WHERE ticket_id = $1`,
 		ticketID,
 	)
+}
+
+// ListAttachmentStorageKeysByUser: see the interface.
+func (s *PostgresStore) ListAttachmentStorageKeysByUser(userID string) ([]string, error) {
+	return s.attachmentStorageKeys(
+		`SELECT a.storage_key FROM ticket_attachments a
+		 JOIN tickets t ON t.id = a.ticket_id WHERE t.user_id = $1`,
+		userID,
+	)
+}
+
+func (s *PostgresStore) attachmentStorageKeys(query string, arg any) ([]string, error) {
+	rows, err := s.db.Query(query, arg)
 	if err != nil {
 		return nil, err
 	}

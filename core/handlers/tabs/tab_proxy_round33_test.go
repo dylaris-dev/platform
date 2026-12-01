@@ -18,8 +18,8 @@ func TestATossedTabCookieDoesNotLockOutTheRealOne(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "https://x.share.example.com/", nil)
 	r.AddCookie(&http.Cookie{Name: proxyCookieName, Value: foreign})
 	r.AddCookie(&http.Cookie{Name: proxyCookieName, Value: own})
-	if authed, ok, _ := h.resolvePublicTicket(r, proxiedTab("private", "")); !authed || !ok {
-		t.Fatalf("authed=%v access=%v; the viewer's own ticket was ignored", authed, ok)
+	if authed, grant := h.resolvePublicTicket(r, proxiedTab("private", "")); !authed || grant == nil {
+		t.Fatalf("authed=%v access=%v; the viewer's own ticket was ignored", authed, grant)
 	}
 }
 

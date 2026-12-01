@@ -1018,6 +1018,7 @@ func main() {
 	autoDelete.SetTemplateStorage(appState.CoreStorage.TemplatesOfUser, func(ts []models.Template) {
 		appState.CoreStorage.DropTemplateFiles(context.Background(), ts)
 	})
+	autoDelete.SetAttachmentStorage(appState.CoreStorage.AttachmentKeysOfUser, appState.CoreStorage.DropAttachments)
 	autoDelete.Start(bgCtx)
 	aclHandshake := redisacl.NewHandshake(
 		&aclHandshakeStore{store: pgStore, flags: appState.FeatureFlags},

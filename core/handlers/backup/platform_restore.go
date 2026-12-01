@@ -77,10 +77,12 @@ type restoreRequest struct {
 // plaintext header comes back and nothing else, which is enough to tell three
 // downloaded bundles apart before typing anything.
 func (h *PlatformBackupHandler) InspectBundle(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(maxBundleMemory); err != nil {
+	done, err := httpx.ParseMultipart(r, maxBundleMemory)
+	if err != nil {
 		httpx.SendJSONError(w, "Could not read the upload", http.StatusBadRequest)
 		return
 	}
+	defer done()
 	file, _, err := r.FormFile("bundle")
 	if err != nil {
 		httpx.SendJSONError(w, "No bundle was uploaded", http.StatusBadRequest)
@@ -117,10 +119,12 @@ func (h *PlatformBackupHandler) InspectBundle(w http.ResponseWriter, r *http.Req
 //
 // Multipart: `bundle` is the file, `request` is the JSON above.
 func (h *PlatformBackupHandler) RestoreBundle(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(maxBundleMemory); err != nil {
+	done, err := httpx.ParseMultipart(r, maxBundleMemory)
+	if err != nil {
 		httpx.SendJSONError(w, "Could not read the upload", http.StatusBadRequest)
 		return
 	}
+	defer done()
 	var req restoreRequest
 	if err := json.Unmarshal([]byte(r.FormValue("request")), &req); err != nil {
 		httpx.SendJSONError(w, "Invalid request", http.StatusBadRequest)

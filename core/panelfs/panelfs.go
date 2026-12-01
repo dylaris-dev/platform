@@ -96,10 +96,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A real file wins over a route: hashed chunks, fonts, icons. Directories
 	// are not served - a request for one falls through to the route lookup,
 	// where /servers means servers.html rather than a directory listing.
-	if f, ok := h.openFile(p); ok {
-		defer f.Close()
-		h.serveAsset(w, r, p, f)
-		return
+	//
+	// Never a page: /login.html served as an asset went out with no CSP, so a
+	// same-site tenant tab could frame it with the viewer's session.
+	if !strings.HasSuffix(p, ".html") {
+		if f, ok := h.openFile(p); ok {
+			defer f.Close()
+			h.serveAsset(w, r, p, f)
+			return
+		}
 	}
 
 	file, found := h.routes.lookup(p)

@@ -22,6 +22,7 @@ package tabs
 // panel's origin, HostMint stores it on the tab's.
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -581,15 +582,14 @@ func shareTokenExpired(expires sql.NullTime, now time.Time) bool {
 // resolvePublicTicket validates the dyl_tabproxy cookie against an
 // already-resolved share-token tab, mirroring resolveProxyTicket for
 // InDashboard. authed reports whether a valid (signature + Purpose ==
-// "tab_proxy" + unexpired) ticket was present at all; hasAccess additionally
+// "tab_proxy" + unexpired) ticket was present at all; a grant additionally
 // requires the ticket's server-id + tab-id claims to match THIS tab - a
 // ticket that is valid but was minted for a different tab is
 // authed-but-no-access, which decideProxyAccess turns into 403 rather than
-// the 401 a missing/invalid cookie gets. readOnly carries the ticket's own
-// ReadOnly claim (set by MintPublicProxyAuth from the demo-account check) so
-// Public can apply the same read-only method gate InDashboard does - it is
-// meaningless (and always false) when authed is false.
-func (h *ProxyHandler) resolvePublicTicket(r *http.Request, tab *proxyTab) (authed, hasAccess, readOnly bool) {
+// the 401 a missing/invalid cookie gets. grant is the matching ticket, nil
+// without access; its ReadOnly claim (set at mint from the demo-account
+// check) drives the read-only method gate.
+func (h *ProxyHandler) resolvePublicTicket(r *http.Request, tab *proxyTab) (authed bool, grant *TabTicket) {
 	// Every cookie of that name, not the first: a page on another tab's host
 	// can set one for the shared parent domain, and as the first one sent it
 	// locked the viewer out of every other tab. Parent-domain cookies are
@@ -604,10 +604,10 @@ func (h *ProxyHandler) resolvePublicTicket(r *http.Request, tab *proxyTab) (auth
 		}
 		authed = true
 		if claims.ServerID == tab.ServerID && claims.TabID == tab.ID {
-			return true, true, claims.ReadOnly
+			return true, &claims
 		}
 	}
-	return authed, false, false
+	return authed, nil
 }
 
 const coreWSFragmentSize = 60 * 1024
@@ -761,6 +761,10 @@ func (h *ProxyHandler) serveWS(w http.ResponseWriter, r *http.Request, tab *prox
 			bconn.Close()
 		})
 	}
+
+	// Access lost while the bridge is open (watchAccess). Closing the socket
+	// also frees a write stuck on a slow browser.
+	defer context.AfterFunc(r.Context(), closeAll)()
 
 	// browser -> container (sole reader of bconn). Bounded like the other
 	// direction: a message is read whole into memory, and one multi-gigabyte

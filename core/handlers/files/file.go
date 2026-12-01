@@ -179,10 +179,9 @@ func (h *FileHandler) getServerUUIDRead(r *http.Request) (uuid string, viaDemoBy
 }
 
 func (h *FileHandler) resolveServerUUID(r *http.Request, allowDemoRead bool, requiredCap string) (uuid string, viaDemoBypass bool, err error) {
+	// Query only. Looking in the form parsed an uncapped multipart body onto
+	// Core's disk, on GET too, before the caller was checked.
 	uuid = r.URL.Query().Get("server_uuid")
-	if uuid == "" {
-		uuid = r.FormValue("server_uuid")
-	}
 	if uuid == "" {
 		return "", false, nil
 	}
@@ -1070,10 +1069,12 @@ func (h *FileHandler) UploadFileHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	// 32MiB in memory; anything larger spills to a temp file on disk. Passing
 	// uploadLimit here would buffer the whole (up to multi-GB) upload in RAM.
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	done, err := httpx.ParseMultipart(r, 32<<20)
+	if err != nil {
 		httpx.SendJSONError(w, "File is too large or exceeds your upload limit", http.StatusBadRequest)
 		return
 	}
+	defer done()
 
 	// An upload that carries nothing is a failed upload, not a successful one.
 	// It used to fall all the way through the loop below and answer 200 with

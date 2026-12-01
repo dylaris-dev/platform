@@ -40,7 +40,7 @@ export default function InboxPage() {
     const [loading, setLoading] = useState(true);
     const [failed, setFailed] = useState(false);
 
-    const isSupport = user?.role === 'support' || user?.isAdmin;
+    const isSupport = user?.isSupport;
 
     useEffect(() => {
         listTicketCategories().then(res => {

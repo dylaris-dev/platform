@@ -108,7 +108,16 @@ func LoadEffectivePermissions(st store.Store, az *authz.Resolver, userID string)
 	if err != nil || user == nil {
 		return EffectivePermissions{Role: "user"}
 	}
-	return computeEffectivePermissions(user, loadTicketCaps(az, userID))
+	return EffectivePermissionsOf(user, az)
+}
+
+// EffectivePermissionsOf is LoadEffectivePermissions for a row the caller
+// already holds.
+func EffectivePermissionsOf(user *models.User, az *authz.Resolver) EffectivePermissions {
+	if user == nil {
+		return EffectivePermissions{Role: "user"}
+	}
+	return computeEffectivePermissions(user, loadTicketCaps(az, user.ID))
 }
 
 // loadTicketCaps asks the resolver for the two ticket capabilities. PANEL caps

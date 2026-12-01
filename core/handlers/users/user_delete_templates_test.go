@@ -10,6 +10,7 @@ import (
 
 	"dylaris-core/handlers/handlertest"
 	"dylaris-core/models"
+	"dylaris-core/services/corestorage"
 
 	"github.com/gorilla/mux"
 )
@@ -21,6 +22,14 @@ type userDeleteTemplatesStore struct {
 	settings map[string]string
 	tpl      models.Template
 	deleted  bool
+	attached []string
+}
+
+func (f *userDeleteTemplatesStore) ListAttachmentStorageKeysByUser(string) ([]string, error) {
+	if f.deleted {
+		return nil, nil // the rows cascaded
+	}
+	return f.attached, nil
 }
 
 func (f *userDeleteTemplatesStore) GetSetting(k string) (string, error) { return f.settings[k], nil }
@@ -53,6 +62,17 @@ func TestDeleteUserRemovesTheirTemplateFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	att, err := state.CoreStorage.BuildProvider(corestorage.PrefixAttachments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.attached = []string{"tickets/3/ab-invoice.pdf", "tickets/4/cd-log.txt"}
+	for _, k := range append([]string{"tickets/9/ef-not-theirs.txt"}, fs.attached...) {
+		if err := att.WriteFile(ctx, k, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	r := httptest.NewRequest(http.MethodDelete, "/api/users/"+victimID, strings.NewReader(`{"reauth":{"password":"`+handlertest.ReauthPassword+`"}}`))
 	rctx := context.WithValue(r.Context(), "userID", "admin-id")
 	rctx = context.WithValue(rctx, "username", "admin")
@@ -71,4 +91,16 @@ func TestDeleteUserRemovesTheirTemplateFiles(t *testing.T) {
 	if len(files) != 0 {
 		t.Fatalf("the deleted account's template files are still stored: %v", files)
 	}
+	// The attachments of their tickets cascade the same way.
+	for _, k := range fs.attached {
+		if rc, err := att.GetFile(ctx, k); err == nil {
+			rc.Close()
+			t.Errorf("the deleted account's ticket attachment %s is still stored", k)
+		}
+	}
+	rc, err := att.GetFile(ctx, "tickets/9/ef-not-theirs.txt")
+	if err != nil {
+		t.Fatalf("another account's attachment went with it: %v", err)
+	}
+	rc.Close()
 }

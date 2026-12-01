@@ -75,8 +75,30 @@ func (h *AuthHandler) IssueTabProxyTicket(sessionID, username string, isAdmin bo
 		ReadOnly:         readOnly,
 		RegisteredClaims: jwt.RegisteredClaims{ID: sessionID, ExpiresAt: jwt.NewNumericDate(expiresAt)},
 	}
+	// Only TabTicketHolder reads it. A failed read leaves it empty, which that
+	// refuses: the ticket still opens the tab, its streams end at the recheck.
+	if h.d.Store != nil {
+		if u, err := h.d.Store.GetUserByUsername(username); err == nil {
+			claims.PwdFp = passwordFingerprint(sessionKey(u))
+		}
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(h.jwtKey)
+}
+
+// TabTicketHolder is the account a tab-proxy ticket was minted for, nil once
+// the minting session was signed out, the password changed or the account is
+// gone. It takes the claims rather than the ticket because the stream it is
+// asked about outlives the ticket's five minutes.
+func (h *AuthHandler) TabTicketHolder(username, sessionID, pwdFp string) *models.User {
+	if sessionRevoked(context.Background(), h.d.Store, h.d.Redis, sessionID) {
+		return nil
+	}
+	u, err := h.d.Store.GetUserByUsername(username)
+	if err != nil || u == nil || pwdFp != passwordFingerprint(sessionKey(u)) {
+		return nil
+	}
+	return u
 }
 
 // ParseTabProxyTicket validates a tab-proxy ticket string: signature, not
@@ -837,7 +859,14 @@ func (h *AuthHandler) GetProfileHandler(w http.ResponseWriter, r *http.Request) 
 
 	// Clear password before sending
 	user.Password = ""
-	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "user": user})
+	// The ticket pages gate on what Core decides, not on users.role: a supporter
+	// made through the panel-role screen keeps role "user".
+	perms := access.EffectivePermissionsOf(user, h.d.Authz)
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "user": struct {
+		*models.User
+		IsSupport        bool `json:"isSupport"`
+		CanManageTickets bool `json:"canManageTickets"`
+	}{user, perms.IsSupport, perms.CanManageTickets}})
 }
 
 // UpdateProfileHandler PUT /api/auth/profile - updates the calling user's own

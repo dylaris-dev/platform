@@ -482,7 +482,8 @@ func (h *TicketAttachmentsHandler) UploadAttachment(w http.ResponseWriter, r *ht
 
 	// Multipart parse with a generous max-memory; the file is streamed to
 	// disk regardless.
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	done, err := httpx.ParseMultipart(r, 32<<20)
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpx.SendJSONError(w, "Upload is too large", http.StatusRequestEntityTooLarge)
@@ -491,6 +492,7 @@ func (h *TicketAttachmentsHandler) UploadAttachment(w http.ResponseWriter, r *ht
 		httpx.SendJSONError(w, "Failed to parse upload", http.StatusBadRequest)
 		return
 	}
+	defer done()
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		httpx.SendJSONError(w, "Missing 'file' field", http.StatusBadRequest)

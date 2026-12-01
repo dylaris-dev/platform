@@ -25,6 +25,8 @@ type AutoDeleteService struct {
 	dropPackDirs  func([]string)
 	templatesOf   func(string) []models.Template
 	dropTemplates func([]models.Template)
+	attachmentsOf func(string) []string
+	dropAttached  func([]string)
 	store         store.Store
 	frontendURL   string
 	interval      time.Duration
@@ -62,6 +64,12 @@ func (s *AutoDeleteService) SetPackStorage(dirsOf func(userID string) []string, 
 // same way as SetPackStorage: read before the row goes, removed after.
 func (s *AutoDeleteService) SetTemplateStorage(of func(userID string) []models.Template, drop func([]models.Template)) {
 	s.templatesOf, s.dropTemplates = of, drop
+}
+
+// SetAttachmentStorage wires the ticket attachment cleanup a hard delete needs,
+// the same way: the tickets cascade with the account.
+func (s *AutoDeleteService) SetAttachmentStorage(of func(userID string) []string, drop func([]string)) {
+	s.attachmentsOf, s.dropAttached = of, drop
 }
 
 // SetLinkACL wires what this sweep needs to remove a tenant's infrastructure
@@ -286,6 +294,10 @@ func (s *AutoDeleteService) processExecutions(ctx context.Context, p policySnaps
 			if s.templatesOf != nil {
 				templates = s.templatesOf(userID)
 			}
+			var attachments []string
+			if s.attachmentsOf != nil {
+				attachments = s.attachmentsOf(userID)
+			}
 			if err := s.store.DeleteUser(userID); err != nil {
 				log.Printf("auto-delete: hard-delete userID=%s: %v", userID, err)
 				continue
@@ -295,6 +307,9 @@ func (s *AutoDeleteService) processExecutions(ctx context.Context, p policySnaps
 			}
 			if s.dropTemplates != nil {
 				s.dropTemplates(templates)
+			}
+			if s.dropAttached != nil {
+				s.dropAttached(attachments)
 			}
 			// No target: the user row is gone and the foreign key refuses a
 			// reference to it. The metadata carries who it was.

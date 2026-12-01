@@ -10,17 +10,17 @@ import (
 
 // tabTickets is the only bridge between AuthHandler and the tab proxy. Its
 // Parse must keep AuthHandler's purpose check (a session token is not a
-// ticket) and carry the three claims the proxy decides on.
+// ticket) and carry the claims the proxy decides on.
 func TestTabTicketsBridgeKeepsThePurposeCheck(t *testing.T) {
 	ah := auth.NewAuthHandler(auth.Deps{}, "tab-tickets-bridge-secret")
 	tk := tabTickets(ah)
 
-	ticket, err := tk.IssueTabProxyTicket("", "owner", false, 7, 9, true)
+	ticket, err := tk.IssueTabProxyTicket("sess-0", "owner", false, 7, 9, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := tk.ParseTabProxyTicket(ticket)
-	if err != nil || got.ServerID != 7 || got.TabID != 9 || !got.ReadOnly {
+	if err != nil || got.ServerID != 7 || got.TabID != 9 || !got.ReadOnly || got.Username != "owner" || got.SessionID != "sess-0" {
 		t.Fatalf("ticket parsed as %+v, %v", got, err)
 	}
 

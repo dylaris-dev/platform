@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"dylaris-core/authz"
 	"dylaris-core/handlers/auth"
 	"dylaris-core/handlers/reqctx"
 
@@ -160,6 +161,8 @@ func (f *hostGateStore) GetServerByID(id int) (*models.Server, error) {
 	return nil, sql.ErrNoRows
 }
 
+func (f *hostGateStore) GetUserByUsername(string) (*models.User, error) { return nil, sql.ErrNoRows }
+
 func newHostGateHandler(t *testing.T, enabled, allowPublic bool) (*ProxyHandler, *auth.AuthHandler) {
 	t.Helper()
 	fs := &hostGateStore{settings: map[string]string{}}
@@ -184,7 +187,7 @@ func newHostGateHandler(t *testing.T, enabled, allowPublic bool) (*ProxyHandler,
 }
 
 // testTickets is routes.go's tabTickets for this package's tests (package main
-// is not importable): the same three AuthHandler calls.
+// is not importable): the same AuthHandler calls.
 func testTickets(ah *auth.AuthHandler) Tickets {
 	return Tickets{
 		IssueTabProxyTicket: ah.IssueTabProxyTicket,
@@ -193,7 +196,15 @@ func testTickets(ah *auth.AuthHandler) Tickets {
 			if err != nil {
 				return TabTicket{}, err
 			}
-			return TabTicket{ServerID: c.ServerID, TabID: c.TabID, ReadOnly: c.ReadOnly}, nil
+			return TabTicket{ServerID: c.ServerID, TabID: c.TabID, ReadOnly: c.ReadOnly,
+				Username: c.Username, SessionID: c.ID, PwdFp: c.PwdFp}, nil
+		},
+		Holder: func(t TabTicket) (authz.Identity, bool) {
+			u := ah.TabTicketHolder(t.Username, t.SessionID, t.PwdFp)
+			if u == nil {
+				return authz.Identity{}, false
+			}
+			return authz.Identity{UserID: u.ID, Username: u.Username, IsAdmin: u.IsAdmin}, true
 		},
 		SessionID: func(r *http.Request) string {
 			if c, _ := reqctx.SessionClaims(r).(*auth.Claims); c != nil {
@@ -228,7 +239,7 @@ func TestHostGate_PrivateWithoutCookieIsUnauthorized(t *testing.T) {
 	h, _ := newHostGateHandler(t, true, true)
 	rec := httptest.NewRecorder()
 
-	if h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("private", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("private", "tok")); ok {
 		t.Fatal("a private tab served a visitor carrying no ticket at all")
 	}
 	if rec.Code != http.StatusUnauthorized {
@@ -253,7 +264,7 @@ func TestHostGate_TicketForAnotherTabIsForbidden(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 
-	if h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: ticket}), proxiedTab("private", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: ticket}), proxiedTab("private", "tok")); ok {
 		t.Fatal("a ticket minted for tab 99 opened tab 2")
 	}
 	if rec.Code != http.StatusForbidden {
@@ -271,7 +282,7 @@ func TestHostGate_SessionTokenIsNotATicket(t *testing.T) {
 
 	// Same secret, same signature, different purpose. Accepting it would make a
 	// 24h panel session a permanent key to every tab.
-	if h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: session}), proxiedTab("private", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: session}), proxiedTab("private", "tok")); ok {
 		t.Fatal("a panel session token was accepted as a tab-proxy ticket")
 	}
 	if rec.Code != http.StatusUnauthorized {
@@ -288,7 +299,7 @@ func TestHostGate_ExpiredTicketIsUnauthorized(t *testing.T) {
 	// Nothing to fast-forward here without waiting out the TTL, so assert the
 	// live one is accepted and rely on ParseTabProxyTicket's own expiry tests.
 	rec := httptest.NewRecorder()
-	if !h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: ticket}), proxiedTab("private", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", &http.Cookie{Name: proxyCookieName, Value: ticket}), proxiedTab("private", "tok")); !ok {
 		t.Fatalf("a valid ticket for this exact tab was refused: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -297,7 +308,7 @@ func TestHostGate_PublicLinkNeedsNoTicket(t *testing.T) {
 	h, _ := newHostGateHandler(t, true, true)
 	rec := httptest.NewRecorder()
 
-	if !h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("public", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("public", "tok")); !ok {
 		t.Fatalf("a public link refused an anonymous visitor: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -308,7 +319,7 @@ func TestHostGate_PublicLinkHiddenWhenTheFlagIsOff(t *testing.T) {
 	h, _ := newHostGateHandler(t, true, false)
 	rec := httptest.NewRecorder()
 
-	if h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("public", "tok")) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", nil), proxiedTab("public", "tok")); ok {
 		t.Fatal("an anonymous link served while allow-public-links is off")
 	}
 	if rec.Code != http.StatusNotFound {
@@ -327,7 +338,7 @@ func TestHostGate_DisabledAndNonProxiedTabsAre404(t *testing.T) {
 	for name, tab := range map[string]*proxyTab{"disabled": disabled, "direct": direct} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			if h.allowHostRequest(rec, hostReq("GET", nil), tab) {
+			if _, ok := h.allowHostRequest(rec, hostReq("GET", nil), tab); ok {
 				t.Fatal("served a tab that should not have a data plane at all")
 			}
 			if rec.Code != http.StatusNotFound {
@@ -343,7 +354,7 @@ func TestHostGate_ExpiredLinkIsGone(t *testing.T) {
 	tab.ShareExpires = sql.NullTime{Time: time.Now().Add(-time.Minute), Valid: true}
 	rec := httptest.NewRecorder()
 
-	if h.allowHostRequest(rec, hostReq("GET", nil), tab) {
+	if _, ok := h.allowHostRequest(rec, hostReq("GET", nil), tab); ok {
 		t.Fatal("an expired link still served content")
 	}
 	if rec.Code != http.StatusGone {
@@ -363,13 +374,13 @@ func TestHostGate_ReadOnlyTicket(t *testing.T) {
 
 	for _, method := range []string{"GET", "HEAD"} {
 		rec := httptest.NewRecorder()
-		if !h.allowHostRequest(rec, hostReq(method, cookie), proxiedTab("private", "tok")) {
+		if _, ok := h.allowHostRequest(rec, hostReq(method, cookie), proxiedTab("private", "tok")); !ok {
 			t.Errorf("%s refused for a read-only ticket: %d", method, rec.Code)
 		}
 	}
 	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
 		rec := httptest.NewRecorder()
-		if h.allowHostRequest(rec, hostReq(method, cookie), proxiedTab("private", "tok")) {
+		if _, ok := h.allowHostRequest(rec, hostReq(method, cookie), proxiedTab("private", "tok")); ok {
 			t.Errorf("%s allowed for a read-only ticket", method)
 		}
 	}
@@ -378,7 +389,7 @@ func TestHostGate_ReadOnlyTicket(t *testing.T) {
 	ws.Header.Set("Connection", "Upgrade")
 	ws.Header.Set("Upgrade", "websocket")
 	rec := httptest.NewRecorder()
-	if h.allowHostRequest(rec, ws, proxiedTab("private", "tok")) {
+	if _, ok := h.allowHostRequest(rec, ws, proxiedTab("private", "tok")); ok {
 		t.Error("a read-only ticket opened a WebSocket")
 	}
 }

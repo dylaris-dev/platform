@@ -476,17 +476,18 @@ func bodyLimit(max *int64) int64 {
 	return limit
 }
 
-func parseMultipart(w http.ResponseWriter, r *http.Request) bool {
-	if err := r.ParseMultipartForm(8 << 20); err != nil { // 8 MiB in RAM, rest to disk
+func parseMultipart(w http.ResponseWriter, r *http.Request) (done func(), ok bool) {
+	done, err := httpx.ParseMultipart(r, 8<<20) // 8 MiB in RAM, rest to disk
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpx.SendJSONErrorCode(w, "The upload is larger than the template size limit", "templates_too_large", http.StatusRequestEntityTooLarge)
-			return false
+			return nil, false
 		}
 		httpx.SendJSONError(w, "Upload too large or malformed", http.StatusBadRequest)
-		return false
+		return nil, false
 	}
-	return true
+	return done, true
 }
 
 func tooLarge(w http.ResponseWriter) { tooLargeNote(w, "") }
@@ -524,10 +525,14 @@ func (h *TemplatesHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	// own storage, where the transit ceiling applies. Extraction then applies
 	// the template's real cap.
 	s.MaxSizeBytes = s.SizeCap("personal", v.IsAdmin, own != nil)
-	if !httpx.CapBody(w, r, bodyLimit(requestBound(s, own != nil))) || !parseMultipart(w, r) {
+	if !httpx.CapBody(w, r, bodyLimit(requestBound(s, own != nil))) {
 		return
 	}
-	defer r.MultipartForm.RemoveAll()
+	done, ok := parseMultipart(w, r)
+	if !ok {
+		return
+	}
+	defer done()
 	var m templateMeta
 	if err := json.Unmarshal([]byte(r.FormValue("meta")), &m); err != nil {
 		httpx.SendJSONError(w, "meta must be the template details as JSON", http.StatusBadRequest)

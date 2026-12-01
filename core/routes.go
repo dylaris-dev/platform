@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"dylaris-core/authz"
 	"dylaris-core/handlers"
 	"dylaris-core/handlers/admin"
 	"dylaris-core/handlers/audit"
@@ -67,7 +68,15 @@ func tabTickets(ah *auth.AuthHandler) tabs.Tickets {
 			if err != nil {
 				return tabs.TabTicket{}, err
 			}
-			return tabs.TabTicket{ServerID: c.ServerID, TabID: c.TabID, ReadOnly: c.ReadOnly}, nil
+			return tabs.TabTicket{ServerID: c.ServerID, TabID: c.TabID, ReadOnly: c.ReadOnly,
+				Username: c.Username, SessionID: c.ID, PwdFp: c.PwdFp}, nil
+		},
+		Holder: func(t tabs.TabTicket) (authz.Identity, bool) {
+			u := ah.TabTicketHolder(t.Username, t.SessionID, t.PwdFp)
+			if u == nil {
+				return authz.Identity{}, false
+			}
+			return authz.Identity{UserID: u.ID, Username: u.Username, IsAdmin: u.IsAdmin}, true
 		},
 		SessionID: func(r *http.Request) string {
 			if c, _ := reqctx.SessionClaims(r).(*auth.Claims); c != nil {

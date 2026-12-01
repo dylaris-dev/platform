@@ -67,9 +67,9 @@ export default function TicketDetailPage() {
     const [newWatcherName, setNewWatcherName] = useState('');
     const [addingWatcher, setAddingWatcher] = useState(false);
 
-    const isSupport = user?.role === 'support' || user?.isAdmin;
+    const isSupport = user?.isSupport;
     const isOwner = ticket?.userId === user?.id;
-    const canMutate = !!isSupport;
+    const canMutate = !!user?.canManageTickets;
 
     const reload = useCallback(async () => {
         const res = await getTicket(ticketId);
@@ -121,11 +121,11 @@ export default function TicketDetailPage() {
     // Canned responses are support-only and category-scoped. Re-fetch when
     // the ticket's category changes so we get the right snippets.
     useEffect(() => {
-        if (!isSupport || !ticket) return;
+        if (!canMutate || !ticket) return;
         listCannedResponses(ticket.categoryId).then(r => {
             if (r.success) setCannedResponses(r.responses || []);
         });
-    }, [isSupport, ticket?.categoryId]);
+    }, [canMutate, ticket?.categoryId]);
 
     const handleReply = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -378,7 +378,7 @@ export default function TicketDetailPage() {
                                                         <Download size={14} />
                                                     </a>
                                                 </Tooltip>
-                                                {(isSupport || a.uploadedBy === user?.id) && (
+                                                {(canMutate || a.uploadedBy === user?.id) && (
                                                     <Tooltip content="Delete">
                                                         <button type="button" onClick={() => handleDeleteAttachment(a.id)} aria-label={`Delete ${a.filename}`} className="app-icon-btn text-(--error-light)">
                                                             <Trash2 size={14} />
@@ -407,7 +407,7 @@ export default function TicketDetailPage() {
                             />
                             <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="flex flex-wrap items-center gap-4">
-                                    {isSupport && (
+                                    {canMutate && (
                                         <Checkbox
                                             checked={replyIsInternal}
                                             onChange={setReplyIsInternal}
@@ -415,7 +415,7 @@ export default function TicketDetailPage() {
                                         />
                                     )}
                                     {/* Support-only, category-scoped canned responses. */}
-                                    {isSupport && cannedResponses.length > 0 && (
+                                    {canMutate && cannedResponses.length > 0 && (
                                         <Popover open={showCannedMenu} onOpenChange={setShowCannedMenu}>
                                             <PopoverTrigger render={<button type="button" />} className="tk-link-btn" aria-label="Insert canned response">
                                                 <MessageSquareQuote size={12} /> Templates ({cannedResponses.length})

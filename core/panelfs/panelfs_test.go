@@ -411,3 +411,20 @@ func TestUnknownSegmentPayloadIsNotSubstituted(t *testing.T) {
 		t.Fatalf("an unknown segment was answered with %q", rec.Body.String())
 	}
 }
+
+// A page asked for under its file name was served as an asset: no CSP and no
+// frame-ancestors, so a same-site tenant tab could frame it.
+func TestAPageIsNeverServedAsAnAsset(t *testing.T) {
+	h := testHandler(t, "", "")
+	for _, p := range []string{"/login.html", "/servers.html", "/index.html", "/404.html", "/settings/backups.html", "/servers/" + ExportParam + ".html", "/servers/7.html"} {
+		t.Run(p, func(t *testing.T) {
+			rec := get(t, h, p)
+			if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors") {
+				t.Errorf("CSP = %q, want frame-ancestors", csp)
+			}
+			if strings.Contains(rec.Body.String(), NoncePlaceholder) {
+				t.Error("the body still holds the literal nonce placeholder")
+			}
+		})
+	}
+}

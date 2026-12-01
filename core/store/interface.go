@@ -873,6 +873,10 @@ type Store interface {
 	// ticket so the handler can delete the file blobs after the DB rows are
 	// gone. Called BEFORE DeleteTicket so the keys are still readable.
 	ListAttachmentStorageKeysByTicket(ticketID int) ([]string, error)
+	// ListAttachmentStorageKeysByUser is the same for every ticket the account
+	// filed, whoever uploaded the file. Read before the account goes: the
+	// tickets cascade with it.
+	ListAttachmentStorageKeysByUser(userID string) ([]string, error)
 
 	// --- Tickets (attachments, canned responses, notifications) ---
 	// Attachments

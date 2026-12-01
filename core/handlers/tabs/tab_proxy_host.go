@@ -1,6 +1,7 @@
 package tabs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -145,9 +146,12 @@ func (h *ProxyHandler) HostContent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
-	if !h.allowHostRequest(w, r, tab) {
+	grant, ok := h.allowHostRequest(w, r, tab)
+	if !ok {
 		return
 	}
+	r, stop := h.watchAccess(r, label, tab, grant)
+	defer stop()
 	// The request path IS the path inside the container, because this host
 	// serves nothing else. That is the whole point: no prefix to strip, and
 	// nothing to rewrite in the response.
@@ -156,15 +160,16 @@ func (h *ProxyHandler) HostContent(w http.ResponseWriter, r *http.Request) {
 
 // allowHostRequest is every gate between a request and a container, split out
 // so each one can be asserted without a database or a node behind it. It writes
-// the refusal itself and reports false; true means serve.
+// the refusal itself and reports false; true means serve, with the ticket that
+// let the viewer in (nil for an anonymous one on a public link).
 //
 // Order is load-bearing and mirrors the data plane this replaced: what the tab
 // IS (enabled, proxied, unexpired) before who the CALLER is, so a disabled tab
 // answers the same to everyone.
-func (h *ProxyHandler) allowHostRequest(w http.ResponseWriter, r *http.Request, tab *proxyTab) bool {
+func (h *ProxyHandler) allowHostRequest(w http.ResponseWriter, r *http.Request, tab *proxyTab) (*TabTicket, bool) {
 	if !tab.Enabled || tab.Mode != "proxied" {
 		http.Error(w, "Not found", http.StatusNotFound)
-		return false
+		return nil, false
 	}
 	// A pinned tab addresses a port that only exists while ITS sub-server is the
 	// one running. Serving it against another would hand the viewer a different
@@ -174,19 +179,19 @@ func (h *ProxyHandler) allowHostRequest(w http.ResponseWriter, r *http.Request, 
 	if tab.SubServerName != "" && tab.SubServerName != tab.ActiveSubServer {
 		h.writeHostGatePage(w, http.StatusConflict, "This tab is not running",
 			"It belongs to a different sub-server than the one currently started.", "")
-		return false
+		return nil, false
 	}
 	if shareTokenExpired(tab.ShareExpires, time.Now()) {
 		h.writeHostGatePage(w, http.StatusGone, "This link has expired",
 			"Ask whoever shared it for a new one.", "")
-		return false
+		return nil, false
 	}
 
-	authed, hasAccess, readOnly := h.resolvePublicTicket(r, tab)
+	authed, grant := h.resolvePublicTicket(r, tab)
 	allow, status := decideProxyAccess(
 		hostVisibility(tab),
 		h.d.FeatureFlags.TabProxyAllowPublicLinks(r.Context()),
-		authed, hasAccess,
+		authed, grant != nil,
 	)
 	if !allow {
 		switch status {
@@ -204,17 +209,81 @@ func (h *ProxyHandler) allowHostRequest(w http.ResponseWriter, r *http.Request, 
 		default:
 			http.Error(w, "Not found", http.StatusNotFound)
 		}
-		return false
+		return nil, false
 	}
 
 	// A demo account's ticket carries ReadOnly. A WebSocket is a write channel
 	// we cannot inspect once upgraded, so it is refused outright rather than
 	// allowed and hoped about.
-	if readOnly && (isWebSocketUpgrade(r) || (r.Method != http.MethodGet && r.Method != http.MethodHead)) {
+	if grant != nil && grant.ReadOnly && (isWebSocketUpgrade(r) || (r.Method != http.MethodGet && r.Method != http.MethodHead)) {
 		http.Error(w, "Read-only", http.StatusForbidden)
+		return nil, false
+	}
+	return grant, true
+}
+
+// tabAccessRecheck is how often an open response is held to the gate again. The
+// ticket's own lifetime: a page that asks again loses access no later than
+// that, so a stream that never asks must not keep it longer.
+var tabAccessRecheck = reqctx.TabProxyTicketTTL
+
+// watchAccess bounds an open response to the viewer still being allowed in: the
+// returned request's context ends when they are not. The gate runs once, when a
+// request arrives, and a WebSocket or an endless response arrives only once - a
+// removed member kept reading from and writing to the container for days. Not a
+// maximum age, which would cut off apps that do not reconnect.
+func (h *ProxyHandler) watchAccess(r *http.Request, label string, tab *proxyTab, grant *TabTicket) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(r.Context())
+	every := tabAccessRecheck
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !h.stillAllowed(ctx, label, tab, grant) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return r.WithContext(ctx), cancel
+}
+
+// stillAllowed is HostContent's gate for a response that is already open, read
+// fresh. The ticket has expired by then, so a ticketed viewer is resolved again
+// from who the ticket was minted for, and an anonymous one needs the link they
+// came through to still be the shared one. Anything unreadable ends the
+// response, as it would refuse a new one.
+func (h *ProxyHandler) stillAllowed(ctx context.Context, label string, opened *proxyTab, grant *TabTicket) bool {
+	if !h.d.FeatureFlags.IsTabProxyEnabled(ctx) {
 		return false
 	}
-	return true
+	tab, err := h.getTabByHostLabel(label)
+	if err != nil || tab == nil || tab.ID != opened.ID {
+		return false
+	}
+	if !tab.Enabled || tab.Mode != "proxied" ||
+		(tab.SubServerName != "" && tab.SubServerName != tab.ActiveSubServer) ||
+		shareTokenExpired(tab.ShareExpires, time.Now()) {
+		return false
+	}
+	if hostVisibility(tab) == "public" && h.d.FeatureFlags.TabProxyAllowPublicLinks(ctx) &&
+		tab.ShareToken.String == opened.ShareToken.String {
+		return true
+	}
+	if grant == nil {
+		return false
+	}
+	id, ok := h.tickets.Holder(*grant)
+	if !ok {
+		return false
+	}
+	res, err := h.d.Authz.Resolve(id, tab.ServerID)
+	return err == nil && res.HasCap(tabsReadCap)
 }
 
 // HostMint stores the ticket the panel obtained on its OWN origin.

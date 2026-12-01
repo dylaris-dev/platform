@@ -317,6 +317,7 @@ func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	// Read now, removed once the row is gone: the packs cascade with it.
 	packDirs := h.d.CoreStorage.PackDirsOfUser(id)
 	templates := h.d.CoreStorage.TemplatesOfUser(id)
+	attachments := h.d.CoreStorage.AttachmentKeysOfUser(id)
 	if err := services.TeardownTenantInfrastructure(r.Context(), h.d.Store, h.d.Gateway,
 		h.d.Redis, redisacl.NewProvisioner(h.d.Redis), h.d.WarpPeers, id); err != nil {
 		log.Printf("delete user %s: teardown: %v", id, err)
@@ -350,6 +351,7 @@ func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	beamaccess.StampUUIDs(r.Context(), h.d.Redis, beamReach)
 	h.d.CoreStorage.DropPackDirs(packDirs)
 	h.d.CoreStorage.DropTemplateFiles(r.Context(), templates)
+	h.d.CoreStorage.DropAttachments(attachments)
 
 	// The only record that this account ever existed.
 	//

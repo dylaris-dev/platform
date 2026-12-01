@@ -232,3 +232,32 @@ func TestAutoDeleteRemovesTheTemplateFilesOfAHardDelete(t *testing.T) {
 		})
 	}
 }
+
+// And the ticket attachments: the tickets cascade with the account.
+func TestAutoDeleteRemovesTheAttachmentFilesOfAHardDelete(t *testing.T) {
+	for _, mode := range []string{"hard_delete", "anonymize"} {
+		t.Run(mode, func(t *testing.T) {
+			rdb := newQueueTestRedis(t)
+			fs := &autoDeleteFakeStore{due: []string{"owner-1"}}
+			svc := NewAutoDeleteService(fs, "https://panel.example.test")
+			svc.SetLinkACL(&autoDeleteFakeGateway{store: fs, failFor: map[string]error{}}, rdb, redisacl.NewProvisioner(rdb))
+			var dropped []string
+			svc.SetAttachmentStorage(
+				func(id string) []string {
+					if len(fs.deletedIDs) != 0 {
+						t.Error("the keys were read after the row was gone")
+					}
+					return []string{"tickets/3/a.pdf"}
+				},
+				func(k []string) { dropped = append(dropped, k...) },
+			)
+			svc.processExecutions(context.Background(), policySnapshot{Mode: mode})
+			if mode == "hard_delete" && (len(dropped) != 1 || dropped[0] != "tickets/3/a.pdf") {
+				t.Errorf("hard delete dropped %v", dropped)
+			}
+			if mode == "anonymize" && len(dropped) != 0 {
+				t.Errorf("anonymize dropped %v; the rows still point at them", dropped)
+			}
+		})
+	}
+}

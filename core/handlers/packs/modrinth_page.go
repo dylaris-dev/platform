@@ -239,6 +239,12 @@ func (h *PacksHandler) UploadModrinthIcon(w http.ResponseWriter, r *http.Request
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxModrinthIconBytes+64<<10)
+	done, err := httpx.ParseMultipart(r, maxModrinthIconBytes+64<<10)
+	if err != nil {
+		httpx.SendJSONError(w, "Choose an image of at most 256 KB.", http.StatusBadRequest)
+		return
+	}
+	defer done()
 	file, _, err := r.FormFile("icon")
 	if err != nil {
 		httpx.SendJSONError(w, "Choose an image of at most 256 KB.", http.StatusBadRequest)

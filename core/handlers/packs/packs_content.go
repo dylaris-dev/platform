@@ -300,7 +300,8 @@ func (h *PacksHandler) UploadContent(w http.ResponseWriter, r *http.Request) {
 	// before the rest spills to a temp file, so a large upload costs a few MiB
 	// of heap plus disk rather than its whole size in memory. The stored .zip
 	// path then reads that temp-backed part by streaming.
-	if err := r.ParseMultipartForm(8 << 20); err != nil { // 8 MiB in RAM, rest to disk
+	done, err := httpx.ParseMultipart(r, 8<<20) // 8 MiB in RAM, rest to disk
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpx.SendJSONError(w, "Upload exceeds the 1 GiB per-file limit", http.StatusRequestEntityTooLarge)
@@ -309,7 +310,7 @@ func (h *PacksHandler) UploadContent(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "Upload too large or malformed", http.StatusBadRequest)
 		return
 	}
-	defer r.MultipartForm.RemoveAll()
+	defer done()
 	f, hdr, err := r.FormFile("file")
 	if err != nil {
 		httpx.SendJSONError(w, "file field required", http.StatusBadRequest)
