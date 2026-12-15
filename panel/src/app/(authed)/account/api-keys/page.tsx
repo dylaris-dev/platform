@@ -454,16 +454,21 @@ export default function ApiKeysPage() {
                                     without downtime. Rolling again before then ends it immediately.
                                 </p>
                             )}
-                            <div className="flex items-center gap-2 p-3 rounded-md bg-(--base-02) border border-(--base-04) font-mono text-sm break-all">
-                                <span className="flex-1">{revealedKey.plaintext}</span>
-                                <button
-                                    onClick={() => { navigator.clipboard.writeText(revealedKey.plaintext); showToast('Copied.', true); }}
-                                    className="btn btn-secondary btn-sm"
-                                >
+                            {/* Blurred like the deploy-kit secrets (this dialog is often open while screen-sharing);
+                                a click copies it, which is all anyone needs the key for here. */}
+                            <button
+                                type="button"
+                                onClick={() => { navigator.clipboard.writeText(revealedKey.plaintext).then(() => showToast('Copied.', true), () => showToast('Copy failed. Your browser blocked the clipboard.', false)); }}
+                                title="Click to copy"
+                                aria-label={`Copy the key ${revealedKey.name}`}
+                                className="w-full flex items-center gap-3 p-3 rounded-md bg-(--base-02) border border-(--base-04) hover:bg-(--base-03) transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:[box-shadow:var(--focus-ring)]"
+                            >
+                                <code className="flex-1 min-w-0 font-mono text-sm break-all blur-[5px] select-none">{revealedKey.plaintext}</code>
+                                <span className="shrink-0 flex items-center gap-1 text-xs text-(--base-08)">
                                     <Copy size={12} />
-                                    Copy
-                                </button>
-                            </div>
+                                    Click to copy
+                                </span>
+                            </button>
                         </div>
                         <div className="modal-footer">
                             <button onClick={() => setRevealedKey(null)} className="btn btn-primary">

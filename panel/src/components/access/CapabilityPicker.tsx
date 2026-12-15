@@ -40,7 +40,8 @@ export default function CapabilityPicker({ catalog, scopes, selected, onChange, 
                     {scope.categories.map(cat => (
                         <div key={`${scope.scope}.${cat.category}`}>
                             <div className="srv-label mb-1.5">{cat.category}</div>
-                            <div className="space-y-1.5">
+                            {/* Rows are inline-flex: a flex-wrap row with gaps keeps a label from running into the next box. */}
+                            <div className="flex flex-wrap gap-x-6 gap-y-2">
                                 {cat.capabilities.map(cap => {
                                     const checked = selected.includes(cap.id);
                                     return (
