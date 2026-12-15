@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"net"
 	"os"
@@ -244,8 +243,7 @@ func TestSFTPWritesHonourTheOpenFlagsAndTruncate(t *testing.T) {
 		t.Fatalf("without TRUNC the file became %q, want the rest kept", got)
 	}
 
-	set := &sftp.Request{Method: "Setstat", Filepath: "myserver/survival/server.jar",
-		Flags: 0x01, Attrs: binary.BigEndian.AppendUint64(nil, 1)} // size = 1
+	set := setstatSizeRequest(t, "myserver/survival/server.jar", 1)
 	if err := fs.Filecmd(set); err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +302,7 @@ func TestAResumedUploadIsMeteredOnWhatItAdds(t *testing.T) {
 // A truncate request could GROW a file past every upload limit.
 func TestSetstatCannotGrowAFile(t *testing.T) {
 	fs, target := permittedFS(t, fileperms.Full())
-	grow := &sftp.Request{Method: "Setstat", Filepath: "myserver/survival/server.jar",
-		Flags: 0x01, Attrs: binary.BigEndian.AppendUint64(nil, 1<<40)}
+	grow := setstatSizeRequest(t, "myserver/survival/server.jar", 1<<40)
 	if err := fs.Filecmd(grow); err == nil {
 		t.Fatal("a truncate grew the file")
 	}

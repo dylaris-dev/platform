@@ -26,8 +26,8 @@ func TestARefusedOrNoOpSFTPCommandIsNotAWriteForAMove(t *testing.T) {
 		{"remove without delete", fileperms.Perms{Read: true, Write: true}, &sftp.Request{Method: "Remove", Filepath: "s/a.txt"}},
 		{"rmdir without delete", fileperms.Perms{Read: true}, &sftp.Request{Method: "Rmdir", Filepath: "s/dir"}},
 		{"rename without write", fileperms.Perms{Read: true, Delete: true}, &sftp.Request{Method: "Rename", Filepath: "s/a.txt", Target: "s/b.txt"}},
-		{"truncate without write", fileperms.Perms{Read: true}, &sftp.Request{Method: "Setstat", Filepath: "s/a.txt", Flags: 0x01, Attrs: make([]byte, 8)}},
-		{"setstat of times", fileperms.Full(), &sftp.Request{Method: "Setstat", Filepath: "s/a.txt", Flags: 0x08, Attrs: make([]byte, 8)}},
+		{"truncate without write", fileperms.Perms{Read: true}, setstatSizeRequest(t, "s/a.txt", 0)},
+		{"setstat of times", fileperms.Full(), setstatTimesRequest(t, "s/a.txt")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sm, paths := newPlacementManager(t, 1)

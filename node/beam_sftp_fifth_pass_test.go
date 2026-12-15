@@ -199,7 +199,7 @@ func TestBeamAndSFTPDeletesRemeasureTheServer(t *testing.T) {
 		},
 		func(uuid string) error {
 			refs := []sftpServerRef{{UUID: uuid, Name: "s", Perms: fileperms.Full()}}
-			r := &sftp.Request{Method: "Setstat", Filepath: "s/world.dat", Flags: 0x01, Attrs: make([]byte, 8)} // size = 0
+			r := setstatSizeRequest(t, "s/world.dat", 0)
 			return newVirtualFS(refs, sm, rdb, "k28").Filecmd(r)
 		},
 		// R12: a rename onto an existing file frees the replaced one.

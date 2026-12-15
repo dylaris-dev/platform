@@ -42,7 +42,7 @@ func TestFileWritesRefuseATenantPlantedPipe(t *testing.T) {
 			return err
 		}},
 		{"sftp truncate", func(bs *beamServer, _ context.Context, _ string) error {
-			r := &sftp.Request{Method: "Setstat", Filepath: "s/survival/config.yml", Flags: 0x01, Attrs: make([]byte, 8)}
+			r := setstatSizeRequest(t, "s/survival/config.yml", 0)
 			return newVirtualFS(refs, bs.storageMgr, nil, "alice").Filecmd(r)
 		}},
 		{"installer bungee config", func(_ *beamServer, _ context.Context, serverDir string) error {

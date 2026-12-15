@@ -47,7 +47,7 @@ func TestMetadataWritesHoldOffAStorageMove(t *testing.T) {
 			movingSFTP(sm).Filecmd(&sftp.Request{Method: "Rename", Filepath: "s/survival/a.txt", Target: "s/survival/b.txt"})
 		}},
 		{"sftp setstat", func(sm *StorageManager) {
-			movingSFTP(sm).Filecmd(&sftp.Request{Method: "Setstat", Filepath: "s/survival/a.txt", Flags: 0x01, Attrs: make([]byte, 8)})
+			movingSFTP(sm).Filecmd(setstatSizeRequest(t, "s/survival/a.txt", 0))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
