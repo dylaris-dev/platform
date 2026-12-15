@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -31,7 +32,10 @@ func TestADownloadEstimateLeavesOutWhatTheZipLeavesOut(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".node_config.json"), make([]byte, 500), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	linked := os.Symlink(filepath.Join("..", backupDirName), filepath.Join(root, "plugins", "b")) == nil
+	// The node only runs on Linux. A Windows directory symlink resolves differently, so the link case
+	// is only meaningful (and only ran before, when Windows refused to create the link) off Windows.
+	linked := runtime.GOOS != "windows" &&
+		os.Symlink(filepath.Join("..", backupDirName), filepath.Join(root, "plugins", "b")) == nil
 
 	for _, tc := range []struct {
 		name string
