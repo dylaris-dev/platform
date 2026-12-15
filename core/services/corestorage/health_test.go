@@ -3,8 +3,10 @@ package corestorage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -103,8 +105,12 @@ func TestBuildCoreStorageProviderSurfacesUnreachable(t *testing.T) {
 			KeyPath:        cfgPath,
 			KeyPathConfirm: "true",
 		}},
-		Gate: unhealthyGate(t),
+		Gate: storage.NewGate(),
 	}
+	// Tripped while watching the configured path, as in production.
+	s.Gate.Watch(cfgPath)
+	t.Cleanup(s.Gate.Stop)
+	s.Gate.ReportFailure(&os.PathError{Op: "stat", Path: cfgPath, Err: syscall.EIO})
 
 	prov, err := s.BuildProvider(PrefixLibrary)
 	if err == nil || prov != nil {
@@ -210,5 +216,28 @@ func TestNewStorageProviderForConfigBoundsTheSlotWait(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("build never returned with every slot held; the acquire wait is not bounded (context.Background()?)")
+	}
+}
+
+// A config switch saved on another replica reaches this one's gate on its
+// next provider build; it used to keep refusing for the old path (C2-165).
+func TestBuildProviderFollowsAConfigSwitchedElsewhere(t *testing.T) {
+	// Validate wants a POSIX-absolute path, which t.TempDir is not on Windows.
+	dir := os.TempDir()
+	if runtime.GOOS == "windows" {
+		dir = "/"
+	}
+	newPath := filepath.ToSlash(filepath.Join(dir, fmt.Sprintf("dylaris-gate-switch-test-%d", os.Getpid())))
+	t.Cleanup(func() { os.RemoveAll(newPath) })
+	gate := storage.NewGate()
+	gate.Watch(filepath.Join(t.TempDir(), "old"))
+	t.Cleanup(gate.Stop)
+	gate.ReportFailure(&os.PathError{Op: "stat", Path: "/mnt/old", Err: syscall.EIO})
+	s := &Manager{
+		Store: &coreStorageFakeStore{values: map[string]string{KeyBackend: "path", KeyPath: newPath, KeyPathConfirm: "true"}},
+		Gate:  gate,
+	}
+	if _, err := s.BuildProvider(PrefixLibrary); err != nil {
+		t.Fatalf("BuildProvider on the newly configured path: %v", err)
 	}
 }

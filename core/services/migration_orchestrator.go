@@ -179,7 +179,6 @@ const (
 	// because a BYON home uplink is slow. Each leg's URLs are signed for
 	// migrationTransferTTL as it starts.
 	migrationR2PhaseTimeout    = 1 * time.Hour
-	migrationStartTimeout      = 90 * time.Second // best-effort online confirm
 	migrationPollInterval      = 2 * time.Second
 	migrationTokenTTL          = migrationProgressMaxWait // checked on every pull attempt, so it must last the whole wait
 	migrationQueueBlockTimeout = 5 * time.Second          // BLPOP timeout; not a hot spin
@@ -354,6 +353,54 @@ func migrationQueuedKey(serverID int) string {
 	return fmt.Sprintf("dylaris:migration:queued:%d", serverID)
 }
 
+// migrationStoppedKey records that a move stopped a running server. The stop
+// writes desired_state=stopped and "stopping" long before "migrating", so a
+// Core killed in between left nothing that said the server had been running:
+// the re-run read "stopped", moved it and left it down.
+func migrationStoppedKey(serverID int) string {
+	return fmt.Sprintf("dylaris:migration:stopped:%d", serverID)
+}
+
+// migrationStartTimeout bounds the best-effort online confirm after a move. A
+// var so tests of a running server's move need not sit it out.
+var migrationStartTimeout = 90 * time.Second
+
+// migrationStoppedTTL outlives the longest move a re-run can still resume.
+const migrationStoppedTTL = 24 * time.Hour
+
+type migrationStopped struct {
+	PreStatus string `json:"preStatus"`
+	Source    int    `json:"source"`
+	Target    int    `json:"target"`
+}
+
+// stoppedByThisMove returns the status the server had before req's own stop,
+// when that stop is recorded and the server still reads as stopped by it.
+func (o *MigrationOrchestrator) stoppedByThisMove(ctx context.Context, req MigrationRequest, status string) (string, bool) {
+	if status != "stopping" && status != "stopped" && status != "migrating" {
+		return "", false
+	}
+	raw, err := o.redis.Get(ctx, migrationStoppedKey(req.ServerID)).Result()
+	if err != nil {
+		return "", false
+	}
+	var m migrationStopped
+	if json.Unmarshal([]byte(raw), &m) != nil || m.Source != req.SourceNodeID || m.Target != req.TargetNodeID {
+		return "", false
+	}
+	return m.PreStatus, true
+}
+
+// stopServerForMove records the stop before sending it, so a re-run after a
+// crash knows the server was running.
+func (o *MigrationOrchestrator) stopServerForMove(ctx context.Context, req MigrationRequest, srv *models.Server, node *models.Node, preStatus string) error {
+	b, _ := json.Marshal(migrationStopped{PreStatus: preStatus, Source: req.SourceNodeID, Target: req.TargetNodeID})
+	if err := o.redis.Set(ctx, migrationStoppedKey(req.ServerID), b, migrationStoppedTTL).Err(); err != nil {
+		return fmt.Errorf("record the stop: %w", err)
+	}
+	return o.stopServer(ctx, srv, node)
+}
+
 // consume is the leader-gated durable-queue loop. When not leader it idles on a
 // short timer so a follower that becomes leader picks up pending requests
 // quickly without hot-spinning. When leader it runs a consumer-group reader
@@ -505,10 +552,26 @@ func (o *MigrationOrchestrator) Migrate(ctx context.Context, req MigrationReques
 			return
 		}
 		o.redis.Del(context.Background(), migrationQueuedKey(req.ServerID))
+		cur, err := o.store.GetServerByID(req.ServerID)
+		// A re-run that gave up before the cutover, after an earlier attempt of
+		// this move had stopped the server: it was running, so start it again
+		// where it still is. After a cutover the server is on the target and
+		// finishCutover already decided.
+		if err == nil && cur != nil && cur.NodeID == req.SourceNodeID {
+			if pre, ok := o.stoppedByThisMove(context.Background(), req, cur.Status); ok && movesAsRunning(pre) {
+				if node, nerr := o.store.GetNodeByID(cur.NodeID); nerr == nil {
+					o.restartOnSource(cur, node)
+					cur.Status = "starting"
+				}
+			}
+		}
+		// Whatever this run was, the move it recorded is over: one request per
+		// server, so a marker it did not match is stale.
+		o.redis.Del(context.Background(), migrationStoppedKey(req.ServerID))
 		// Nothing but this function ends "migrating", and the status watcher
 		// leaves it alone. A return that did not set a status - a check that
 		// failed on a re-run after a crash - put the one it had back.
-		if cur, err := o.store.GetServerByID(req.ServerID); err == nil && cur != nil && cur.Status == "migrating" {
+		if err == nil && cur != nil && cur.Status == "migrating" {
 			back := req.PreStatus
 			if back == "" || back == "migrating" {
 				back = "stopped"
@@ -627,6 +690,12 @@ func (o *MigrationOrchestrator) Migrate(ctx context.Context, req MigrationReques
 	if preStatus == "migrating" && req.PreStatus != "" {
 		preStatus = req.PreStatus
 	}
+	// An earlier attempt of this move stopped it and the Core died before the
+	// move ended: it is "stopping", "stopped" or "migrating" because of us.
+	stoppedEarlier := false
+	if pre, ok := o.stoppedByThisMove(ctx, req, srv.Status); ok {
+		preStatus, stoppedEarlier = pre, true
+	}
 	wasRunning := movesAsRunning(preStatus)
 
 	// --- (d) Rebalance player gate (manual moves skip — admin chose to move) ---
@@ -641,12 +710,16 @@ func (o *MigrationOrchestrator) Migrate(ctx context.Context, req MigrationReques
 	// --- (e) Stop the running server ---
 	if wasRunning {
 		writeStatus("migrating", "")
-		if err := o.stopServer(ctx, srv, sourceNode); err != nil {
-			log.Printf("migration %s: stop failed: %v", srv.UUID, err)
-			o.rollbackPreCutover(ctx, srv, sourceNode, targetNode, attempt, wasRunning, preStatus, writeStatus, "stop failed")
-			return
+		if !stoppedEarlier {
+			if err := o.stopServerForMove(ctx, req, srv, sourceNode, preStatus); err != nil {
+				log.Printf("migration %s: stop failed: %v", srv.UUID, err)
+				o.rollbackPreCutover(ctx, srv, sourceNode, targetNode, attempt, wasRunning, preStatus, writeStatus, "stop failed")
+				return
+			}
 		}
-		if !o.waitForStopped(ctx, srv.ID, migrationStopTimeout) {
+		// A JVM still "stopping" from the earlier attempt is waited for, never
+		// archived; "migrating" was written only after it had stopped.
+		if !(stoppedEarlier && srv.Status == "migrating") && !o.waitForStopped(ctx, srv.ID, migrationStopTimeout) {
 			log.Printf("migration %s: stop timed out", srv.UUID)
 			o.rollbackPreCutover(ctx, srv, sourceNode, targetNode, attempt, wasRunning, preStatus, writeStatus, "stop timed out")
 			return
@@ -927,6 +1000,9 @@ func (o *MigrationOrchestrator) resumeAfterCutover(ctx context.Context, req Migr
 	if preStatus == "migrating" && req.PreStatus != "" {
 		preStatus = req.PreStatus
 	}
+	if pre, ok := o.stoppedByThisMove(ctx, req, srv.Status); ok {
+		preStatus = pre
+	}
 	// The flip may have landed without the route following it.
 	if o.gatewayEnabled() {
 		if err := o.gateway.MigrateServerRoutes(uint(srv.ID), uint(targetNode.ID)); err != nil {
@@ -1078,11 +1154,7 @@ func (o *MigrationOrchestrator) rollbackPreCutover(ctx context.Context, srv *mod
 		}
 	}
 	if wasRunning {
-		o.store.UpdateServerDesiredState(srv.ID, "online")
-		o.store.UpdateServerStatus(srv.ID, "starting")
-		if err := o.queue.SendCommand(context.Background(), sourceNode.Token, "start", map[string]interface{}{"uuid": srv.UUID}, nil); err != nil {
-			log.Printf("migration %s: rollback restart on source failed: %v", srv.UUID, err)
-		}
+		o.restartOnSource(srv, sourceNode)
 	} else {
 		o.store.UpdateServerStatus(srv.ID, preStatus)
 	}
@@ -1093,6 +1165,15 @@ func (o *MigrationOrchestrator) rollbackPreCutover(ctx context.Context, srv *mod
 		return
 	}
 	writeStatus("failed", reason)
+}
+
+// restartOnSource undoes the stop a move sent: the server was running.
+func (o *MigrationOrchestrator) restartOnSource(srv *models.Server, sourceNode *models.Node) {
+	o.store.UpdateServerDesiredState(srv.ID, "online")
+	o.store.UpdateServerStatus(srv.ID, "starting")
+	if err := o.queue.SendCommand(context.Background(), sourceNode.Token, "start", map[string]interface{}{"uuid": srv.UUID}, nil); err != nil {
+		log.Printf("migration %s: rollback restart on source failed: %v", srv.UUID, err)
+	}
 }
 
 // --- Helpers ---

@@ -183,6 +183,11 @@ func (s *Manager) SyncGate() {
 		s.Gate.Stop()
 		return
 	}
+	s.syncGateTo(cfg)
+}
+
+// syncGateTo is SyncGate for an already resolved config.
+func (s *Manager) syncGateTo(cfg Config) {
 	if (cfg.Backend == "path" || cfg.Backend == "local") && cfg.Path != "" {
 		s.Gate.Watch(cfg.Path)
 	} else {
@@ -285,6 +290,11 @@ func (s *Manager) BuildProvider(subPrefix string) (storage.StorageProvider, erro
 	if err := Validate(cfg); err != nil {
 		return nil, err
 	}
+	// PersistConfig re-syncs only the replica that saved. Every other Core
+	// learns of the change here, on its next build: otherwise it keeps a gate
+	// watching (and refusing for) the old path, or an s3 state reconnecting to
+	// a backend nothing uses. Both calls are no-ops when nothing changed.
+	s.syncGateTo(cfg)
 	prov, err := NewProviderForConfig(cfg, subPrefix, s.Gate, s.S3)
 	if err != nil {
 		// An unreachable host path is not logged here. It is a per-REQUEST

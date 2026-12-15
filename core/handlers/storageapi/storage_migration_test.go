@@ -264,7 +264,7 @@ func TestStorageDataSetResolver_SharedCoreStorageNamespacesCannotSwitchTheConfig
 			}
 			// The switch path has to refuse too, not just the resolve path:
 			// the job calls SwitchConfig separately, after verification.
-			if err := res.SwitchConfig(context.Background(), id, tgt); err == nil {
+			if err := res.SwitchConfig(context.Background(), id, tgt, services.StorageLocationPin{}); err == nil {
 				t.Error("SwitchConfig err = nil, want the same refusal")
 			}
 			if fs.kv[corestorage.KeyPath] != "/mnt/shared" {
@@ -308,7 +308,7 @@ func TestStorageDataSetResolver_CombinedCoreStorageIsConfigSwitchable(t *testing
 	}
 	if err := res.SwitchConfig(context.Background(), CoreStorageDataSetID, services.StorageTargetConfig{
 		Backend: "path", Path: tgtRoot, PathConfirmed: true,
-	}); err != nil {
+	}, services.StorageLocationPin{}); err != nil {
 		t.Fatalf("SwitchConfig: %v", err)
 	}
 	if fs.kv[corestorage.KeyPath] != tgtRoot {
@@ -507,7 +507,7 @@ func TestStorageDataSetResolver_SwitchConfigPersistsTheTarget(t *testing.T) {
 		Backend: "s3", S3Endpoint: "https://new.example.com", S3Bucket: "dylaris-new",
 		S3Region: "eu-central-1", S3AccessKey: "AKIA-NEW", S3SecretKey: "NEW-SECRET",
 		S3Prefix: "prod",
-	})
+	}, services.StorageLocationPin{})
 	if err != nil {
 		t.Fatalf("SwitchConfig: %v", err)
 	}

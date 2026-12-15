@@ -112,3 +112,6 @@ func TestStorageHandlersMapNameConflictsAndMissingRows(t *testing.T) {
 }
 
 func (f *nameConflictStore) BackupStorageInUse(int) (bool, error) { return false, nil }
+
+// No setting selects a connection; the live-change guard is not under test.
+func (f *nameConflictStore) GetSetting(string) (string, error) { return "", nil }

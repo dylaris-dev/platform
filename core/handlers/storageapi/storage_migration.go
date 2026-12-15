@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -216,10 +218,11 @@ func (r *StorageDataSetResolver) modpackConfiguredPaths() []string {
 // sanitizer: it is operator-supplied, and this label reaches the same manifest
 // rows, job records and CSV exports.
 func (r *StorageDataSetResolver) modpackBackendLabel() string {
-	cfg, subPrefix, err := r.modpackSource()
+	cfgs, subPrefix, err := r.modpackSource()
 	if err != nil {
 		return "unavailable: " + err.Error()
 	}
+	cfg := cfgs[0]
 	if cfg.Backend != "s3" && subPrefix == "" {
 		// The local backend: name every mirrored root, not just the first.
 		return "path:" + strings.Join(r.modpackConfiguredPaths(), ",")
@@ -315,7 +318,9 @@ func (r *StorageDataSetResolver) Resolve(ctx context.Context, id string) (storag
 // full verify would pass (comparing each file with itself), the switch would
 // succeed and an opted-in deleteSource would then remove the only copy.
 type storageSourceLocation struct {
-	cfg          corestorage.Config
+	// cfgs holds one config per root the source is read from and deleted
+	// from: several for a mirrored local modpack backend, one otherwise.
+	cfgs         []corestorage.Config
 	srcSubPrefix string
 	tgtSubPrefix string
 }
@@ -350,14 +355,14 @@ func (r *StorageDataSetResolver) sourceCoreStorageConfigFor(id string) (storageS
 		if err != nil {
 			return storageSourceLocation{}, err
 		}
-		return storageSourceLocation{cfg: cfg}, nil
+		return storageSourceLocation{cfgs: []corestorage.Config{cfg}}, nil
 	case storagemigrate.DataSetModpacks:
 		// tgtSubPrefix depends on the TARGET's backend; ResolveTarget fills it.
-		cfg, sub, err := r.modpackSource()
+		cfgs, sub, err := r.modpackSource()
 		if err != nil {
 			return storageSourceLocation{}, err
 		}
-		return storageSourceLocation{cfg: cfg, srcSubPrefix: sub}, nil
+		return storageSourceLocation{cfgs: cfgs, srcSubPrefix: sub}, nil
 	case storagemigrate.DataSetAttachments,
 		storagemigrate.DataSetTicketBackups, storagemigrate.DataSetTemplates, ModpacksCoreStorageDataSetID:
 		return storageSourceLocation{}, fmt.Errorf(
@@ -381,13 +386,17 @@ func (r *StorageDataSetResolver) sourceCoreStorageConfigFor(id string) (storageS
 //   - core-storage: BuildProvider(PrefixModpacks).
 //   - local: modpack.LocalProvider writes at filepath.Join(base, key), so the
 //     configured path IS the root, "". See storageSourceLocation.
-func (r *StorageDataSetResolver) modpackSource() (corestorage.Config, string, error) {
+//
+// The local backend returns one config per mirrored root, never fewer than one:
+// modpack.LocalProvider.Delete removes a key from EVERY mirror, so a target that
+// is any one of them loses the only copies once deleteSource runs.
+func (r *StorageDataSetResolver) modpackSource() ([]corestorage.Config, string, error) {
 	conn, ok, err := r.cs.ModpackConnection()
 	if err != nil {
-		return corestorage.Config{}, "", err
+		return nil, "", err
 	}
 	if ok {
-		return corestorage.ConfigFromConnection(conn), "", nil
+		return []corestorage.Config{corestorage.ConfigFromConnection(conn)}, "", nil
 	}
 	get := func(k string) string {
 		v, _ := r.st.GetSetting(k)
@@ -395,26 +404,26 @@ func (r *StorageDataSetResolver) modpackSource() (corestorage.Config, string, er
 	}
 	switch get("modpack_storage_provider") {
 	case "s3":
-		return corestorage.Config{
+		return []corestorage.Config{{
 			Backend:    "s3",
 			S3Endpoint: get("modpack_storage_s3_endpoint"),
 			S3Bucket:   get("modpack_storage_s3_bucket"),
-		}, "", nil
+		}}, "", nil
 	case "core-storage":
 		cfg, err := r.cs.EffectiveConfig()
 		if err != nil {
-			return corestorage.Config{}, "", err
+			return nil, "", err
 		}
-		return cfg, corestorage.PrefixModpacks, nil
+		return []corestorage.Config{cfg}, corestorage.PrefixModpacks, nil
 	default:
-		// modpack_storage_paths may list several mirrored roots; the first is
-		// the one a same-location check can meaningfully compare against.
-		paths := r.modpackConfiguredPaths()
-		path := ""
-		if len(paths) > 0 {
-			path = strings.TrimSpace(paths[0])
+		cfgs := []corestorage.Config{}
+		for _, p := range r.modpackConfiguredPaths() {
+			cfgs = append(cfgs, corestorage.Config{Backend: "path", Path: strings.TrimSpace(p), PathConfirmed: true})
 		}
-		return corestorage.Config{Backend: "path", Path: path, PathConfirmed: true}, "", nil
+		if len(cfgs) == 0 {
+			cfgs = append(cfgs, corestorage.Config{Backend: "path", PathConfirmed: true})
+		}
+		return cfgs, "", nil
 	}
 }
 
@@ -448,7 +457,7 @@ func modpackTargetSubPrefix(cfg corestorage.Config) (string, error) {
 // target is a Core-storage-SHAPED destination that may nest differently from
 // the source's own backend.
 type coreStorageDataSetLocation struct {
-	cfg       corestorage.Config
+	cfgs      []corestorage.Config
 	subPrefix string
 }
 
@@ -482,18 +491,18 @@ func (r *StorageDataSetResolver) dataSetLocation(id string) (coreStorageDataSetL
 		if err != nil {
 			return coreStorageDataSetLocation{}, false, err
 		}
-		return coreStorageDataSetLocation{cfg: cfg, subPrefix: sub}, true, nil
+		return coreStorageDataSetLocation{cfgs: []corestorage.Config{cfg}, subPrefix: sub}, true, nil
 	}
 	if id == storagemigrate.DataSetModpacks {
 		// The modpacks data set follows its OWN backend, which may point at a
 		// connection, a local path, an s3 bucket, or back at Core storage - the
 		// last of which makes it the very same location as
 		// modpacks@core-storage.
-		cfg, sub, err := r.modpackSource()
+		cfgs, sub, err := r.modpackSource()
 		if err != nil {
 			return coreStorageDataSetLocation{}, false, err
 		}
-		return coreStorageDataSetLocation{cfg: cfg, subPrefix: sub}, true, nil
+		return coreStorageDataSetLocation{cfgs: cfgs, subPrefix: sub}, true, nil
 	}
 
 	// A backup_storages row with provider "core-storage" ALWAYS lands under
@@ -513,7 +522,7 @@ func (r *StorageDataSetResolver) dataSetLocation(id string) (coreStorageDataSetL
 			if err != nil {
 				return coreStorageDataSetLocation{}, false, err
 			}
-			return coreStorageDataSetLocation{cfg: cfg, subPrefix: corestorage.PrefixServerBackups}, true, nil
+			return coreStorageDataSetLocation{cfgs: []corestorage.Config{cfg}, subPrefix: corestorage.PrefixServerBackups}, true, nil
 		}
 	}
 	return coreStorageDataSetLocation{}, false, nil
@@ -559,7 +568,19 @@ func (r *StorageDataSetResolver) EnsureDistinctDataSetLocations(_ context.Contex
 	if !srcOK || !tgtOK {
 		return nil
 	}
-	same, err := corestorage.SameLocation(src.cfg, tgt.cfg, src.subPrefix, tgt.subPrefix)
+	// Every pair: a mirrored local modpack backend is several roots.
+	for _, srcCfg := range src.cfgs {
+		for _, tgtCfg := range tgt.cfgs {
+			if err := ensureDistinctPair(sourceID, targetID, srcCfg, tgtCfg, src.subPrefix, tgt.subPrefix); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ensureDistinctPair(sourceID, targetID string, srcCfg, tgtCfg corestorage.Config, srcSub, tgtSub string) error {
+	same, err := corestorage.SameLocation(srcCfg, tgtCfg, srcSub, tgtSub)
 	if err != nil {
 		return err
 	}
@@ -572,18 +593,18 @@ func (r *StorageDataSetResolver) EnsureDistinctDataSetLocations(_ context.Contex
 	// compared only once the roots are known to match. Passing "" here asks
 	// sameCoreStorageLocation the root-level question with the same
 	// symlink/bind-mount-aware comparator used above.
-	sameRoot, err := corestorage.SameLocation(src.cfg, tgt.cfg, "", "")
+	sameRoot, err := corestorage.SameLocation(srcCfg, tgtCfg, "", "")
 	if err != nil {
 		return err
 	}
 	if !sameRoot {
 		return nil
 	}
-	if subPrefixContains(tgt.subPrefix, src.subPrefix) {
+	if subPrefixContains(tgtSub, srcSub) {
 		return fmt.Errorf("%w: data set %q is stored INSIDE %q, so copying it there would rebase its keys into the other data set's live namespace and overwrite any object whose name collides; there is nothing to move, the objects are already there",
 			corestorage.ErrTargetNestedLocation, sourceID, targetID)
 	}
-	if subPrefixContains(src.subPrefix, tgt.subPrefix) {
+	if subPrefixContains(srcSub, tgtSub) {
 		return fmt.Errorf("%w: data set %q is stored INSIDE %q, so copying the outer one into it would rebase every key into the inner data set's live namespace and overwrite any object whose name collides",
 			corestorage.ErrTargetNestedLocation, targetID, sourceID)
 	}
@@ -654,8 +675,16 @@ func (r *StorageDataSetResolver) ResolveTarget(_ context.Context, sourceID strin
 			return nil, "", err
 		}
 	}
-	if err := corestorage.EnsureDistinctLocation(loc.cfg, tgtCfg, loc.srcSubPrefix, loc.tgtSubPrefix); err != nil {
-		return nil, "", err
+	for _, srcCfg := range loc.cfgs {
+		if err := corestorage.EnsureDistinctLocation(srcCfg, tgtCfg, loc.srcSubPrefix, loc.tgtSubPrefix); err != nil {
+			return nil, "", err
+		}
+		// A mirror nested in the target (or around it) is refused like an
+		// equal one: the source delete walks every mirror.
+		if sourceID == storagemigrate.DataSetModpacks && srcCfg.Backend != "s3" && tgtCfg.Backend != "s3" &&
+			pathNests(corestorage.Root(srcCfg, loc.srcSubPrefix), corestorage.Root(tgtCfg, loc.tgtSubPrefix)) {
+			return nil, "", fmt.Errorf("%w: the target directory and the source directory %q contain one another; pick a path outside it", corestorage.ErrTargetNestedLocation, srcCfg.Path)
+		}
 	}
 	prov, err := corestorage.BuildTargetProvider(tgtCfg, loc.tgtSubPrefix)
 	if err != nil {
@@ -669,6 +698,145 @@ func (r *StorageDataSetResolver) ResolveTarget(_ context.Context, sourceID strin
 		return storagemigrate.NewModpackDataSet(sourceID, "Migration target", modpack.NewCoreStorageProvider(prov), r.st), label, nil
 	}
 	return storagemigrate.NewProviderDataSet(sourceID, "Migration target", prov, coreStorageExcludes(sourceID)...), label, nil
+}
+
+// EnsureSourceDeletable refuses deleting the Core file storage source while
+// something the switch does not repoint keeps data at, inside or around its
+// root: modpacks, templates or server backups on the same connection, bucket
+// or directory. The data set covers the whole root, so the delete would take
+// their objects too while their own settings still name the source.
+// Only CoreStorageDataSetID needs it: the modpacks data set is its own
+// namespace, and the per-namespace data sets cannot delete.
+func (r *StorageDataSetResolver) EnsureSourceDeletable(_ context.Context, sourceID string) error {
+	if sourceID != CoreStorageDataSetID {
+		return nil
+	}
+	core, err := r.cs.EffectiveConfig()
+	if err != nil {
+		return err
+	}
+	type consumer struct {
+		what string
+		cfgs []corestorage.Config
+		sub  string
+	}
+	var consumers []consumer
+
+	packs, sub, err := r.modpackSource()
+	if err != nil {
+		return fmt.Errorf("modpack storage: %w", err)
+	}
+	// The "core-storage" modpack backend is a namespace of the source itself
+	// and is repointed by the switch with everything else.
+	if sub != corestorage.PrefixModpacks {
+		consumers = append(consumers, consumer{"Modpack storage", packs, sub})
+	}
+
+	storages, err := r.st.ListBackupStorages()
+	if err != nil {
+		return fmt.Errorf("list backup storages: %w", err)
+	}
+	for _, bs := range storages {
+		c := consumer{what: fmt.Sprintf("Backup storage %q", bs.Name)}
+		var bad error
+		switch bs.Provider {
+		case "core-storage", "node-local":
+			continue
+		case "local", "shared":
+			var lc backupstorage.LocalConfig
+			bad = json.Unmarshal(bs.Config, &lc)
+			c.cfgs = []corestorage.Config{{Backend: "path", Path: lc.BasePath}}
+		case "s3":
+			var sc backupstorage.S3Config
+			bad = json.Unmarshal(bs.Config, &sc)
+			c.cfgs = []corestorage.Config{{Backend: "s3", S3Endpoint: sc.Endpoint, S3Bucket: sc.Bucket, S3Prefix: sc.Prefix}}
+		case "connection":
+			var cc backupstorage.ConnectionConfig
+			if bad = json.Unmarshal(bs.Config, &cc); bad == nil {
+				conn, err := r.st.GetStorageConnection(cc.ConnectionID)
+				if err != nil {
+					bad = err
+				} else {
+					c.cfgs = []corestorage.Config{corestorage.ConfigFromConnection(conn)}
+					c.sub = cc.Prefix
+					if strings.TrimSpace(c.sub) == "" {
+						c.sub = backupstorage.CoreStorageSubPrefix
+					}
+				}
+			}
+		default:
+			bad = fmt.Errorf("unknown provider %q", bs.Provider)
+		}
+		if bad != nil {
+			// Unreadable cannot be shown to be elsewhere.
+			return fmt.Errorf("%s cannot be located (%v), so deleting the source could take its backups; migrate without deleting the source", c.what, bad)
+		}
+		consumers = append(consumers, c)
+	}
+
+	conns, err := r.st.ListStorageConnections()
+	if err != nil {
+		return fmt.Errorf("list storage connections: %w", err)
+	}
+	defaultTemplates, _ := r.st.GetSetting(services.TemplatesStorageConnectionKey)
+	for i := range conns {
+		n, err := r.st.CountTemplatesOnStorageConnection(conns[i].ID)
+		if err != nil {
+			return fmt.Errorf("count templates on storage connection %d: %w", conns[i].ID, err)
+		}
+		if n > 0 || strings.TrimSpace(defaultTemplates) == strconv.Itoa(conns[i].ID) {
+			consumers = append(consumers, consumer{fmt.Sprintf("Templates on storage connection %q", conns[i].Name), []corestorage.Config{corestorage.ConfigFromConnection(&conns[i])}, corestorage.PrefixTemplates})
+		}
+	}
+
+	for _, c := range consumers {
+		for _, cfg := range c.cfgs {
+			if cfg.Backend != "s3" && strings.TrimSpace(cfg.Path) == "" {
+				continue // nothing configured, nothing stored
+			}
+			overlap, err := locationsOverlap(core, "", cfg, c.sub)
+			if err != nil {
+				return err
+			}
+			if overlap {
+				return fmt.Errorf("%s keeps its data inside the Core file storage being moved, and its own settings are not repointed by this migration, so deleting the source would delete that data; migrate without deleting the source, or move it first", c.what)
+			}
+		}
+	}
+	return nil
+}
+
+// locationsOverlap reports whether two locations are one place or one lies
+// inside the other.
+func locationsOverlap(a corestorage.Config, aSub string, b corestorage.Config, bSub string) (bool, error) {
+	if a.Backend == "s3" && b.Backend == "s3" {
+		ab, bb := a, b
+		ab.S3Prefix, bb.S3Prefix = "", ""
+		sameBucket, err := corestorage.SameLocation(ab, bb, "", "")
+		if err != nil || !sameBucket {
+			return false, err
+		}
+		pa := strings.Trim(path.Join(strings.Trim(a.S3Prefix, "/"), aSub), "/")
+		pb := strings.Trim(path.Join(strings.Trim(b.S3Prefix, "/"), bSub), "/")
+		return pa == pb || pa == "" || pb == "" || strings.HasPrefix(pa, pb+"/") || strings.HasPrefix(pb, pa+"/"), nil
+	}
+	if a.Backend == "s3" || b.Backend == "s3" {
+		return false, nil
+	}
+	same, err := corestorage.SameLocation(a, b, aSub, bSub)
+	if err != nil || same {
+		return same, err
+	}
+	return pathNests(corestorage.Root(a, aSub), corestorage.Root(b, bSub)), nil
+}
+
+// pathNests reports whether one directory lies strictly inside the other.
+func pathNests(a, b string) bool {
+	inside := func(outer, inner string) bool {
+		rel, err := filepath.Rel(filepath.Clean(outer), filepath.Clean(inner))
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	}
+	return inside(a, b) || inside(b, a)
 }
 
 // coreStorageExcludes is what a data set rooted at the Core storage root
@@ -689,7 +857,7 @@ func coreStorageExcludes(id string) []string {
 //
 // It writes through persistCoreStorageConfig, the same writer SaveConfig uses,
 // so the settings form and the migration cannot drift apart.
-func (r *StorageDataSetResolver) SwitchConfig(ctx context.Context, sourceID string, tc services.StorageTargetConfig) error {
+func (r *StorageDataSetResolver) SwitchConfig(ctx context.Context, sourceID string, tc services.StorageTargetConfig, pin services.StorageLocationPin) error {
 	if _, err := r.sourceCoreStorageConfigFor(sourceID); err != nil {
 		return err
 	}
@@ -700,10 +868,34 @@ func (r *StorageDataSetResolver) SwitchConfig(ctx context.Context, sourceID stri
 	if err := corestorage.Validate(cfg); err != nil {
 		return fmt.Errorf("target storage config: %w", err)
 	}
+	tgtSub := ""
 	if sourceID == storagemigrate.DataSetModpacks {
-		if _, err := modpackTargetSubPrefix(cfg); err != nil {
+		if tgtSub, err = modpackTargetSubPrefix(cfg); err != nil {
 			return err
 		}
+	}
+	// The labels name endpoint, bucket and prefix, or the path: exactly what
+	// decides where the copied objects are. An empty pin is not checked; the
+	// job always passes both.
+	if now := coreStorageBackendLabel(cfg, tgtSub); pin.Target != "" && now != pin.Target {
+		return fmt.Errorf("the target now resolves to %s, but the copy was made to and verified at %s (was its storage connection edited during the migration?); nothing was switched", now, pin.Target)
+	}
+	if pin.Source != "" {
+		var now string
+		if sourceID == storagemigrate.DataSetModpacks {
+			now = r.modpackBackendLabel()
+		} else {
+			eff, err := r.cs.EffectiveConfig()
+			if err != nil {
+				return err
+			}
+			now = coreStorageBackendLabel(eff, "")
+		}
+		if now != pin.Source {
+			return fmt.Errorf("the source config now resolves to %s, but the migration copied from %s (was the storage config changed during the migration?); nothing was switched", now, pin.Source)
+		}
+	}
+	if sourceID == storagemigrate.DataSetModpacks {
 		// Modpacks have their own settings namespace; point THOSE at the
 		// target rather than repointing the shared Core file storage, which
 		// three other data sets also read. The host-path guard below is NOT

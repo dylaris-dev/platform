@@ -252,7 +252,23 @@ func BuildTargetProvider(cfg Config, subPrefix string) (storage.StorageProvider,
 // An empty secret leaves the stored one untouched, except that switching the
 // backend away from s3 clears it outright so it does not linger orphaned with
 // S3SecretSet still reporting true.
+//
+// With a connection selected only the backend and the connection id are
+// written. The inline keys stay as stored: rewriting the endpoint, bucket or
+// access key beside the untouched stored secret would let a later blank-secret
+// test or save borrow that secret for another host, and the connection's own
+// secret has no business being copied inline.
 func (s *Manager) PersistConfig(cfg Config, secret string) error {
+	if cfg.ConnectionID != 0 {
+		if err := WriteSettings(s.Store, [][2]string{
+			{KeyBackend, "s3"},
+			{KeyConnectionID, strconv.Itoa(cfg.ConnectionID)},
+		}); err != nil {
+			return err
+		}
+		s.SyncGate()
+		return nil
+	}
 	// 0 stores "" (no connection selected). Written unconditionally like the
 	// other non-secret keys, so switching to an inline target via the migration
 	// path clears a previously selected connection.

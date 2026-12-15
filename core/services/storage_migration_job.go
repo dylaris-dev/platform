@@ -79,6 +79,22 @@ const (
 // cluster-wide. The HTTP layer maps it to 409.
 var ErrStorageMigrationRunning = errors.New("a storage migration is already running")
 
+// StorageMigrationRunning reports whether a storage migration holds the
+// cluster-wide lock. A storage config edited under a running job is either
+// overwritten by its switch or made live again before it deletes the source,
+// so the settings writers refuse while this is true. A nil client is a test
+// or tooling build without Redis and reads as not running.
+func StorageMigrationRunning(ctx context.Context, rdb *redis.Client) (bool, error) {
+	if rdb == nil {
+		return false, nil
+	}
+	n, err := rdb.Exists(ctx, storageMigrationLockKey).Result()
+	if err != nil {
+		return false, fmt.Errorf("check for a running storage migration: %w", err)
+	}
+	return n > 0, nil
+}
+
 // ErrNoStorageMigrationJob is returned by Cancel when there is nothing to
 // cancel.
 var ErrNoStorageMigrationJob = errors.New("no storage migration job to cancel")
@@ -355,7 +371,26 @@ type StorageDataSetResolver interface {
 	// same write path the settings form uses. Called only from the
 	// switching_config phase, only after a passing verification, and it is the
 	// one and only place cfg.S3SecretKey is allowed to be stored.
-	SwitchConfig(ctx context.Context, sourceID string, cfg StorageTargetConfig) error
+	//
+	// pin is where source and target resolved at Start. The copy and the
+	// verification ran against those, so SwitchConfig must refuse, switching
+	// nothing, when either now resolves somewhere else (a connection edited or
+	// a config saved mid-run): the source would then be deleted while the
+	// live config points at a location that was never copied to.
+	SwitchConfig(ctx context.Context, sourceID string, cfg StorageTargetConfig, pin StorageLocationPin) error
+	// EnsureSourceDeletable refuses deleting sourceID's objects when another
+	// live consumer that the switch does not repoint keeps its data at or
+	// inside the source location (e.g. backups or templates on the connection
+	// Core file storage also uses). Checked at Start and again before the
+	// delete.
+	EnsureSourceDeletable(ctx context.Context, sourceID string) error
+}
+
+// StorageLocationPin is where a job's source and target resolved at Start, as
+// their credential-free labels.
+type StorageLocationPin struct {
+	Source string
+	Target string
 }
 
 // StorageMigrationService orchestrates a single, cluster-wide-exclusive
@@ -418,6 +453,11 @@ func (s *StorageMigrationService) Start(ctx context.Context, req StorageMigratio
 			if err := s.resolver.EnsureDistinctDataSetLocations(ctx, req.DataSet, req.TargetDataSet); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if req.DeleteSource {
+		if err := s.resolver.EnsureSourceDeletable(ctx, req.DataSet); err != nil {
+			return nil, err
 		}
 	}
 	if req.Kind == StorageJobVerify {
@@ -729,7 +769,8 @@ func (s *StorageMigrationService) run(req StorageMigrationRequest, src, target s
 				j.CurrentKey = ""
 				j.appendLog("Verification passed. Pointing the active storage config at the target. This phase is not cancellable.")
 			})
-			if serr := s.resolver.SwitchConfig(ctx, req.DataSet, *req.TargetConfig); serr != nil {
+			pin := StorageLocationPin{Source: s.sourceLabel(), Target: s.targetLabel()}
+			if serr := s.resolver.SwitchConfig(ctx, req.DataSet, *req.TargetConfig, pin); serr != nil {
 				// The copy succeeded and verified, so the data is now in BOTH
 				// places and the OLD config is still live. Say exactly that,
 				// and delete nothing: an operator told only "switch failed"
@@ -770,6 +811,11 @@ func (s *StorageMigrationService) run(req StorageMigrationRequest, src, target s
 	if req.Kind == StorageJobMigrate && req.DeleteSource {
 		if aerr := storagemigrate.AuthorizeSourceDelete(req.DeleteSource, req.VerifyMode, &report, configSettled); aerr != nil {
 			s.failSourceIntact(aerr.Error())
+			return
+		}
+		// Again, now: a consumer may have been pointed at the source since Start.
+		if derr := s.resolver.EnsureSourceDeletable(ctx, req.DataSet); derr != nil {
+			s.fail("The copy verified and the active config now points at the target, but nothing was deleted from the source: " + derr.Error())
 			return
 		}
 		s.update(func(j *StorageMigrationJob) {

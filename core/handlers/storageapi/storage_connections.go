@@ -11,6 +11,7 @@ import (
 
 	"dylaris-core/services/corestorage"
 
+	"dylaris-core/handlers/guard"
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/models"
 	"dylaris-core/services"
@@ -42,7 +43,24 @@ type storageConnectionRequest struct {
 	Config          json.RawMessage `json:"config"`
 	AccessKey       string          `json:"accessKey"`
 	SecretAccessKey string          `json:"secretAccessKey"`
+	// Relocate confirms an endpoint, bucket or prefix change on a connection
+	// something uses: the operator has put the data at the new location.
+	Relocate bool `json:"relocate"`
 }
+
+// storageConnectionLocation is where a connection's objects live. Credentials
+// are not part of it: another key pair on the same bucket and prefix reads the
+// same objects.
+func storageConnectionLocation(raw json.RawMessage) [3]string {
+	var cfg corestorage.ConnectionConfig
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	return [3]string{cfg.Endpoint, cfg.Bucket, strings.Trim(cfg.Prefix, "/")}
+}
+
+// errConnectionInUseCode tells the panel a confirmed retry (relocate) may save.
+const errConnectionInUseCode = "connection_in_use"
 
 // validStorageConnectionProvider allowlists the providers a connection may use.
 // Only s3 is credentialed today; the table has room for others later.
@@ -205,6 +223,9 @@ func (h *StorageConnectionsHandler) UpdateConnection(w http.ResponseWriter, r *h
 		httpx.SendJSONError(w, errStorageConnectionSecretRequired.Error(), 400)
 		return
 	}
+	if !h.guardLiveConnectionChange(w, r, id, req, existing) {
+		return
+	}
 	conn := models.StorageConnection{
 		ID:        id,
 		Name:      req.Name,
@@ -233,6 +254,62 @@ func (h *StorageConnectionsHandler) UpdateConnection(w http.ResponseWriter, r *h
 	// storage configured" answer is what the panel gates the create button on.
 	h.d.CoreStorage.InvalidateModpack()
 	json.NewEncoder(w).Encode(map[string]bool{"success": true})
+}
+
+// guardLiveConnectionChange refuses an edit that would silently relocate or
+// break what reads from the connection. Everything built on a connection
+// resolves it per request, so an edit is a live config change for all of them.
+// It writes the refusal and returns false.
+func (h *StorageConnectionsHandler) guardLiveConnectionChange(w http.ResponseWriter, r *http.Request, id int, req storageConnectionRequest, existing *models.StorageConnection) bool {
+	moved := storageConnectionLocation(req.Config) != storageConnectionLocation(existing.Config)
+	recredentialed := req.SecretAccessKey != "" || req.AccessKey != existing.AccessKey
+	if !moved && !recredentialed {
+		return true
+	}
+	// A running migration copies to and switches to what it resolved at Start.
+	if running, err := services.StorageMigrationRunning(r.Context(), h.d.CoreStorage.Redis); err != nil {
+		httpx.SendJSONError(w, "Could not check for a running storage migration", http.StatusServiceUnavailable)
+		return false
+	} else if running {
+		httpx.SendJSONError(w, "A storage migration is running. Wait for it to finish or cancel it before changing where or how a storage connection connects.", http.StatusConflict)
+		return false
+	}
+	if moved && !req.Relocate {
+		inUse, err := h.connectionUse(id)
+		if err != nil {
+			httpx.SendJSONError(w, "Could not check what uses this connection", http.StatusInternalServerError)
+			return false
+		}
+		if inUse != "" {
+			httpx.SendJSONErrorCode(w, "Changing the endpoint, bucket or prefix makes everything on this connection read from the new location, and nothing is copied there. "+inUse+" To move the files, use Storage Migration; save again only if the files are already at the new location.",
+				errConnectionInUseCode, http.StatusConflict)
+			return false
+		}
+	}
+	// Core file storage gets the proof its own settings form requires: the
+	// resulting config is valid and every Core can reach it.
+	if v, err := h.d.Store.GetSetting(corestorage.KeyConnectionID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpx.SendJSONError(w, "Could not check what uses this connection", http.StatusInternalServerError)
+		return false
+	} else if strings.TrimSpace(v) != strconv.Itoa(id) {
+		return true
+	}
+	candidate := *existing
+	candidate.Config = req.Config
+	candidate.AccessKey = req.AccessKey
+	if req.SecretAccessKey != "" {
+		candidate.SecretAccessKey = req.SecretAccessKey
+	}
+	cfg := corestorage.ConfigFromConnection(&candidate)
+	if err := corestorage.Validate(cfg); err != nil {
+		httpx.SendJSONError(w, "Core file storage uses this connection, and with this change it is not usable: "+err.Error(), http.StatusBadRequest)
+		return false
+	}
+	if err := h.d.CoreStorage.CheckSharedReachable(r.Context(), cfg); err != nil {
+		guard.SendReachRefusal(w, err)
+		return false
+	}
+	return true
 }
 
 // DeleteConnection DELETE /api/storage-connections/{id} - removes a storage

@@ -9,6 +9,7 @@ import (
 
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/handlers/validate"
+	"dylaris-core/services"
 	"dylaris-core/services/corestorage"
 )
 
@@ -119,6 +120,11 @@ func (h *ModpackSettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	out.UpdateCheckIntervalHours = interval
 	out.ConnectionID, _ = strconv.Atoi(get(corestorage.KeyModpackConnectionID)) // "" or bad -> 0 = none
+	if out.ConnectionID != 0 {
+		// A selected connection wins over the stored provider
+		// (BuildModpackProvider), so show the one really in use.
+		out.Provider = "s3"
+	}
 	out.CorePublicURL = get("core_public_url")
 	out.DetectedCorePublicURL = requestOrigin(r)
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -199,6 +205,11 @@ func (h *ModpackSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "provider must be local, s3 or core-storage", http.StatusBadRequest)
 		return
 	}
+	// The form keeps posting the connection id after another provider is
+	// picked, and the connection would silently win over it.
+	if req.Provider != "s3" {
+		req.ConnectionID = 0
+	}
 	// Checked for every provider, not only "s3": the writes below persist the
 	// endpoint whatever the provider is, Get echoes it back, and
 	// modpackBackendLabel reads it straight out of the settings table. Gating
@@ -236,10 +247,37 @@ func (h *ModpackSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[p] = true
-		_ = os.MkdirAll(p, 0o755) // best-effort; surface failure on first Put
 		cleaned = append(cleaned, p)
 	}
 	pathsJSON, _ := json.Marshal(cleaned)
+
+	// A running storage migration copies from and switches the storage it read
+	// at Start, then deletes that source; the storage half of this form stays
+	// put until it ends. The rest of the form still saves.
+	storedProvider := get("modpack_storage_provider")
+	if storedProvider == "" {
+		storedProvider = "local"
+	}
+	storageChanged := req.Provider != storedProvider ||
+		string(pathsJSON) != get("modpack_storage_paths") && !(len(cleaned) == 0 && get("modpack_storage_paths") == "") ||
+		req.S3Endpoint != get("modpack_storage_s3_endpoint") ||
+		req.S3Bucket != get("modpack_storage_s3_bucket") ||
+		req.S3Region != get("modpack_storage_s3_region") ||
+		req.S3AccessKey != get("modpack_storage_s3_access_key") ||
+		req.S3SecretKey != "" ||
+		corestorage.ConnIDSetting(req.ConnectionID) != strings.TrimSpace(get(corestorage.KeyModpackConnectionID))
+	if storageChanged {
+		if running, err := services.StorageMigrationRunning(r.Context(), h.d.CoreStorage.Redis); err != nil {
+			httpx.SendJSONError(w, "Could not check for a running storage migration", http.StatusServiceUnavailable)
+			return
+		} else if running {
+			httpx.SendJSONError(w, "A storage migration is running. Wait for it to finish or cancel it before changing modpack storage.", http.StatusConflict)
+			return
+		}
+	}
+	for _, p := range cleaned {
+		_ = os.MkdirAll(p, 0o755) // best-effort; surface failure on first Put
+	}
 
 	uch := req.UpdateCheckIntervalHours
 	if uch <= 0 {

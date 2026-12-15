@@ -41,6 +41,11 @@ func NewCoreStorageHandler(d Deps) *CoreStorageHandler {
 func (h *CoreStorageHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := h.d.CoreStorage.LoadConfig()
 	cfg.S3SecretKey = "" // write-only; never emitted
+	if cfg.ConnectionID != 0 {
+		// A selected connection wins whatever backend is stored beside it, so
+		// show the backend that is really in use.
+		cfg.Backend = "s3"
+	}
 
 	// The instance ids are NOT emitted, only the count. They are hostnames, and
 	// the count alone is everything the form has to render.
@@ -68,6 +73,22 @@ func (h *CoreStorageHandler) SaveConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	req = corestorage.NormalizeCandidate(req)
+	// The form posts its whole state, so a connection id stays in the body
+	// after the operator picks the filesystem backend. The connection would
+	// win over the path, which then was never validated or tested.
+	if req.Backend == "path" || req.Backend == "local" {
+		req.ConnectionID = 0
+	}
+
+	// The running job deletes the source it read at Start; a save now would
+	// either be overwritten by its switch or make that source live again.
+	if running, err := services.StorageMigrationRunning(r.Context(), h.d.CoreStorage.Redis); err != nil {
+		httpx.SendJSONError(w, "Could not check for a running storage migration", http.StatusServiceUnavailable)
+		return
+	} else if running {
+		httpx.SendJSONError(w, "A storage migration is running. Wait for it to finish or cancel it before changing Core file storage.", http.StatusConflict)
+		return
+	}
 
 	// A selected connection implies the s3 backend. Set it before the merge:
 	// mergeCoreStorageCandidate discards a candidate with an empty backend, which

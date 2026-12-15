@@ -202,10 +202,24 @@ export default function StorageConnectionsTab() {
         const payload = payloadFor(editing);
 
         setSaving(true);
-        const res = editing.id === 0
+        let res = editing.id === 0
             ? await createStorageConnection(payload)
             : await updateStorageConnection(editing.id, payload);
         setSaving(false);
+        // Moving a connection in use repoints everything on it without copying
+        // a file, so Core asks for a confirmation first.
+        if (!res.success && 'code' in res && res.code === 'connection_in_use') {
+            const ok = await confirmDialog({
+                title: 'Move this connection?',
+                message: `${res.message ?? ''}\n\nSave only if the files are already at the new location.`,
+                confirmLabel: 'Save anyway',
+                focusCancel: true,
+            });
+            if (!ok) return;
+            setSaving(true);
+            res = await updateStorageConnection(editing.id, { ...payload, relocate: true });
+            setSaving(false);
+        }
         if (res.success) {
             toast('Connection saved.');
             setEditing(null);

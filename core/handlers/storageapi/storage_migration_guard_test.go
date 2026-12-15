@@ -51,7 +51,7 @@ func TestSwitchConfig_RefusesHostPathOnMultipleCores(t *testing.T) {
 	r := switchResolverFor(t, st, "core-a", "core-b")
 	r.cs.SetReachRoundDeadline(150 * time.Millisecond)
 
-	err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget())
+	err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget(), services.StorageLocationPin{})
 
 	if err == nil {
 		t.Fatal("SwitchConfig to a host path with two Cores online returned nil, want a refusal")
@@ -67,7 +67,7 @@ func TestSwitchConfig_AllowsHostPathOnASingleCore(t *testing.T) {
 	st := multiCoreState(t, map[string]string{})
 	r := switchResolverFor(t, st, "core-a")
 
-	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget()); err != nil {
+	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget(), services.StorageLocationPin{}); err != nil {
 		t.Fatalf("SwitchConfig to a host path with one Core online = %v, want nil", err)
 	}
 	if st.values[corestorage.KeyBackend] != "path" {
@@ -108,7 +108,7 @@ func TestSwitchConfig_AllowsS3OnMultipleCores(t *testing.T) {
 		done <- fmt.Errorf("core-b never saw a round")
 	}()
 
-	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, s3Target()); err != nil {
+	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, s3Target(), services.StorageLocationPin{}); err != nil {
 		t.Fatalf("SwitchConfig to s3 with two Cores online = %v, want nil", err)
 	}
 	if perr := <-done; perr != nil {
@@ -127,7 +127,7 @@ func TestSwitchConfig_RefusesHostPathWhenTheCountCannotBeTaken(t *testing.T) {
 	st := multiCoreState(t, map[string]string{})
 	r := &StorageDataSetResolver{st: st, cs: &corestorage.Manager{Store: st, Gate: storage.NewGate(), S3: storage.NewS3Resilience()}}
 
-	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget()); err == nil {
+	if err := r.SwitchConfig(context.Background(), CoreStorageDataSetID, hostPathTarget(), services.StorageLocationPin{}); err == nil {
 		t.Fatal("SwitchConfig to a host path with an unreachable Redis returned nil, want a refusal")
 	}
 	if st.writes != 0 {

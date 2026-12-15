@@ -708,6 +708,8 @@ export interface StorageConnectionInput {
     config: StorageConnectionConfig;
     accessKey: string;
     secretAccessKey?: string;
+    /** Confirms moving a connection something uses; Core answers 409 code connection_in_use without it. */
+    relocate?: boolean;
 }
 
 export const listStorageConnections = (): Promise<{ success: boolean; connections?: StorageConnection[] }> =>
@@ -715,7 +717,7 @@ export const listStorageConnections = (): Promise<{ success: boolean; connection
 // message: see createBackupStorage - same 409/404 reasons apply here.
 export const createStorageConnection = (c: StorageConnectionInput): Promise<{ success: boolean; id?: number; message?: string }> =>
     fetchAPI('/storage-connections', { method: 'POST', body: JSON.stringify(c) });
-export const updateStorageConnection = (id: number, c: StorageConnectionInput): Promise<{ success: boolean; message?: string }> =>
+export const updateStorageConnection = (id: number, c: StorageConnectionInput): Promise<{ success: boolean; message?: string; code?: string }> =>
     fetchAPI(`/storage-connections/${id}`, { method: 'PATCH', body: JSON.stringify(c) });
 export const deleteStorageConnection = (id: number): Promise<{ success: boolean; message?: string }> =>
     fetchAPI(`/storage-connections/${id}`, { method: 'DELETE' });

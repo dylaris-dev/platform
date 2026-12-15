@@ -208,7 +208,9 @@ func (r *smResolver) distinctChecks() int {
 	return r.distinctCalled
 }
 
-func (r *smResolver) SwitchConfig(_ context.Context, _ string, cfg StorageTargetConfig) error {
+func (r *smResolver) EnsureSourceDeletable(context.Context, string) error { return nil }
+
+func (r *smResolver) SwitchConfig(_ context.Context, _ string, cfg StorageTargetConfig, _ StorageLocationPin) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.switchCalled++
