@@ -15,8 +15,13 @@ import (
 // purge runs once per installation rather than walking the storage every boot.
 const libraryPurgedKey = "library_purged_at"
 
+// libraryPurgePendingKey is set by database phase 49 (applyLibraryRemoval) when
+// it found the Library's leftovers, i.e. the Library ran on this install.
+const libraryPurgePendingKey = "library_purge_pending"
+
 // PurgeLibraryStorage deletes everything the removed Library left under the
-// Core storage "library" prefix, once.
+// Core storage "library" prefix, once, and only on an install phase 49 found
+// the Library's leftovers on (libraryPurgePendingKey).
 //
 // It never fails the boot. Any error is logged and the marker stays unset, so
 // the next start tries again. Without a Core storage config there is nothing to
@@ -32,6 +37,16 @@ func (s *Manager) PurgeLibraryStorage(ctx context.Context) {
 		return
 	}
 	if done != "" || !s.Configured() {
+		return
+	}
+	// Without the phase-49 evidence this install never ran the Library, and a
+	// library/ folder at the storage root belongs to someone else.
+	pending, err := s.Store.GetSetting(libraryPurgePendingKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("library purge: reading %s failed, retrying on the next start: %v", libraryPurgePendingKey, err)
+		return
+	}
+	if pending == "" {
 		return
 	}
 	n, err := purgeLibraryPrefix(ctx, s.BuildProvider)

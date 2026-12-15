@@ -119,6 +119,22 @@ const (
 )
 
 // NewProvider builds a core StorageProvider. "" / "local" / "path" resolve to
+// sizedWriter is a provider that can hand a known object length to its backend.
+// S3 needs it: an unseekable body without one goes out chunked with no
+// Content-Length, which AWS S3 refuses (MissingContentLength).
+type sizedWriter interface {
+	writeFileSized(ctx context.Context, path string, content io.Reader, size int64) error
+}
+
+// WriteFileSized is WriteFile with the object's size when the caller knows it
+// (size > 0). Providers that cannot use it get a plain WriteFile.
+func WriteFileSized(ctx context.Context, p StorageProvider, path string, content io.Reader, size int64) error {
+	if sw, ok := p.(sizedWriter); ok && size > 0 {
+		return sw.writeFileSized(ctx, path, content, size)
+	}
+	return p.WriteFile(ctx, path, content)
+}
+
 // LocalProvider (canonical name "path"; "local" kept for back-compat with the
 // legacy library_type value). "s3" builds an S3Provider (see s3provider.go).
 func NewProvider(storageType, basePath string, opts map[string]string) (StorageProvider, error) {

@@ -597,10 +597,14 @@ func s3WaitThenOnce[T any](r *S3Resilience, ctx context.Context, fn func() (T, e
 // touched. Once the first byte is read the call is committed and any failure
 // propagates.
 func (p *s3ResilientProvider) WriteFile(ctx context.Context, path string, content io.Reader) error {
+	return p.writeFileSized(ctx, path, content, 0)
+}
+
+func (p *s3ResilientProvider) writeFileSized(ctx context.Context, path string, content io.Reader, size int64) error {
 	if err := p.res.waitUntilOK(ctx); err != nil {
 		return err
 	}
-	err := p.inner.WriteFile(ctx, path, content)
+	err := WriteFileSized(ctx, p.inner, path, content, size)
 	// Still worth reporting: recording the outage is not the same as retrying
 	// it, and it is what lets the NEXT replayable call, and step 6's event,
 	// know the backend is down.

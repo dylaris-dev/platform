@@ -41,7 +41,10 @@ func (s *Manager) selectedStorageConnection(idSetting string) (*models.StorageCo
 	if s.Store == nil {
 		return nil, false, nil
 	}
-	raw, _ := s.Store.GetSetting(idSetting)
+	raw, err := readSetting(s.Store, idSetting)
+	if err != nil {
+		return nil, false, err
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "0" {
 		return nil, false, nil
@@ -92,7 +95,7 @@ func (s *Manager) EffectiveConfig() (Config, error) {
 	if ok {
 		return ConfigFromConnection(conn), nil
 	}
-	return s.LoadConfig(), nil
+	return s.loadConfig()
 }
 
 // ModpackConnection is the storage connection modpack storage is built from, if

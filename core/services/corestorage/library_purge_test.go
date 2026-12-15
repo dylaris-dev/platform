@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dylaris-core/storage"
@@ -47,5 +48,63 @@ func TestPurgeLibraryPrefixDeletesOnlyTheLibrary(t *testing.T) {
 	// optimisation, never what makes this safe to repeat.
 	if n, err := purgeLibraryPrefix(context.Background(), build); err != nil || n != 0 {
 		t.Errorf("second run = %d, %v; want 0, nil", n, err)
+	}
+}
+
+// purgeFakeStore serves settings and records writes.
+type purgeFakeStore struct {
+	coreStorageFakeStore
+}
+
+func (f *purgeFakeStore) SetSetting(k, v string) error {
+	f.values[k] = v
+	return nil
+}
+
+// The purge deletes library/ at the Core storage root, so it may only run on an
+// install the removed Library actually ran on. A fresh install (or one whose
+// storage root is a shared NAS or bucket) can hold an unrelated library/ folder.
+func TestPurgeLibraryStorageOnlyWhereTheLibraryRan(t *testing.T) {
+	tests := []struct {
+		name       string
+		pending    bool
+		purged     string
+		wantGone   bool
+		wantMarker bool
+	}{
+		{"fresh install keeps a foreign library/", false, "", false, false},
+		{"upgraded install purges once", true, "", true, true},
+		{"already purged does nothing", true, "2026-11-01T00:00:00Z", false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			keep := filepath.Join(base, "library", "foreign.txt")
+			if err := os.MkdirAll(filepath.Dir(keep), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Validate wants a Linux-absolute path; drop the volume on Windows.
+			root := filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base)))
+			values := map[string]string{KeyBackend: "path", KeyPath: root, KeyPathConfirm: "true"}
+			if tc.pending {
+				values[libraryPurgePendingKey] = "true"
+			}
+			if tc.purged != "" {
+				values[libraryPurgedKey] = tc.purged
+			}
+			s := &Manager{Store: &purgeFakeStore{coreStorageFakeStore{values: values}}}
+			s.PurgeLibraryStorage(context.Background())
+
+			_, err := os.Stat(keep)
+			if gone := os.IsNotExist(err); gone != tc.wantGone {
+				t.Errorf("library/ deleted = %v, want %v (stat err %v)", gone, tc.wantGone, err)
+			}
+			if got := values[libraryPurgedKey] != ""; got != tc.wantMarker {
+				t.Errorf("purged marker set = %v, want %v", got, tc.wantMarker)
+			}
+		})
 	}
 }

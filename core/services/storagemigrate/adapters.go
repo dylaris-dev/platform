@@ -142,8 +142,8 @@ func (d *providerDataSet) Open(ctx context.Context, key string) (io.ReadCloser, 
 	return d.prov.GetFile(ctx, key)
 }
 
-func (d *providerDataSet) Write(ctx context.Context, key string, r io.Reader, _ int64) error {
-	return d.prov.WriteFile(ctx, key, r)
+func (d *providerDataSet) Write(ctx context.Context, key string, r io.Reader, size int64) error {
+	return storage.WriteFileSized(ctx, d.prov, key, r, size)
 }
 
 func (d *providerDataSet) Delete(ctx context.Context, key string) error {

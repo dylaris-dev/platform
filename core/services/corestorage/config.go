@@ -3,6 +3,7 @@ package corestorage
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"dylaris-core/services"
 	"dylaris-core/storage"
+	"dylaris-core/store"
 )
 
 // Setting keys for the single shared "Core file storage" config.
@@ -125,17 +127,40 @@ func Validate(c Config) error {
 // LoadConfig reads the persisted config. S3SecretKey is loaded so
 // callers that build a provider have it, but handlers must blank it before
 // returning to a client. S3SecretSet reflects whether a secret exists.
+//
+// A read error is dropped here; this is for showing and merging the form.
+// Anything that builds on the config goes through EffectiveConfig, which fails.
 func (s *Manager) LoadConfig() Config {
+	cfg, _ := s.loadConfig()
+	return cfg
+}
+
+// readSetting is GetSetting with "never saved" read as "". Any other error is
+// returned: a failed read must not pass for an unset key.
+func readSetting(st store.Store, k string) (string, error) {
+	if st == nil {
+		return "", nil
+	}
+	v, err := st.GetSetting(k)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull) {
+		return "", fmt.Errorf("core storage: read setting %s: %w", k, err)
+	}
+	return v, nil
+}
+
+// loadConfig is LoadConfig with the first settings read error.
+func (s *Manager) loadConfig() (Config, error) {
+	var firstErr error
 	get := func(k string) string {
-		if s.Store == nil {
-			return ""
+		v, err := readSetting(s.Store, k)
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
-		v, _ := s.Store.GetSetting(k)
 		return v
 	}
 	secret := get(KeyS3SecretKey)
 	connID, _ := strconv.Atoi(get(KeyConnectionID)) // "" or bad -> 0 = none
-	return Config{
+	cfg := Config{
 		Backend:       get(KeyBackend),
 		Path:          get(KeyPath),
 		PathConfirmed: get(KeyPathConfirm) == "true",
@@ -149,6 +174,7 @@ func (s *Manager) LoadConfig() Config {
 		S3SecretSet:   secret != "",
 		ConnectionID:  connID,
 	}
+	return cfg, firstErr
 }
 
 // Configured reports whether a valid shared config exists. It uses

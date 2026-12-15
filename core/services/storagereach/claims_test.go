@@ -22,7 +22,7 @@ func claimingService(t *testing.T, rdb *redis.Client, coreID, root string, onlin
 		Redis:       rdb,
 		CoreID:      coreID,
 		NewProvider: sharedFactory(root),
-		ConfigFor:   func() (Config, bool) { return Config{Backend: "path", Path: "/mnt/shared"}, true },
+		ConfigFor:   func() (Config, bool, error) { return Config{Backend: "path", Path: "/mnt/shared"}, true, nil },
 		OnlineCores: func(context.Context) ([]string, error) { return online, nil },
 	})
 }

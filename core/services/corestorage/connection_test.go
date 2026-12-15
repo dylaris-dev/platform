@@ -2,6 +2,7 @@ package corestorage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -20,9 +21,22 @@ type resolveFakeStore struct {
 	conn     *models.StorageConnection
 	connErr  error
 	askedID  int
+
+	// settingErr fails the read of one key; missingIsNoRows answers an unset
+	// key the way PostgresStore does.
+	settingErr      map[string]error
+	missingIsNoRows bool
 }
 
-func (f *resolveFakeStore) GetSetting(k string) (string, error) { return f.settings[k], nil }
+func (f *resolveFakeStore) GetSetting(k string) (string, error) {
+	if err, ok := f.settingErr[k]; ok {
+		return "", err
+	}
+	if _, ok := f.settings[k]; !ok && f.missingIsNoRows {
+		return "", sql.ErrNoRows
+	}
+	return f.settings[k], nil
+}
 func (f *resolveFakeStore) GetStorageConnection(id int) (*models.StorageConnection, error) {
 	f.askedID = id
 	if f.connErr != nil {
@@ -217,6 +231,51 @@ func TestConnectionProviders_DoNotShareCoreStorageS3State(t *testing.T) {
 			}
 			if reconnecting, _, _ := m.S3.State(); reconnecting {
 				t.Fatal("a storage connection's failure put Core file storage's S3 state into reconnecting")
+			}
+		})
+	}
+}
+
+// A failed settings read is not "nothing selected" or "never configured":
+// either would build on the stale inline backend, or report an unconfigured
+// storage (template rows dropped without their files, reach check un-gated).
+func TestEffectiveConfig_SettingReadErrorsSurface(t *testing.T) {
+	boom := errors.New("settings load timeout")
+	tests := []struct {
+		name    string
+		failKey string
+		wantErr bool
+	}{
+		{"unset keys read as sql.ErrNoRows are fine", "", false},
+		{"connection id unreadable", KeyConnectionID, true},
+		{"backend unreadable", KeyBackend, true},
+		{"prefix unreadable", KeyS3Prefix, true},
+		{"secret unreadable", KeyS3SecretKey, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &resolveFakeStore{
+				settings: map[string]string{
+					KeyBackend: "s3", KeyS3Bucket: "b", KeyS3AccessKey: "AK", KeyS3SecretKey: "sk", KeyS3Prefix: "p",
+				},
+				missingIsNoRows: true,
+			}
+			if tc.failKey != "" {
+				fs.settingErr = map[string]error{tc.failKey: boom}
+			}
+			s := &Manager{Store: fs}
+			cfg, err := s.EffectiveConfig()
+			if tc.wantErr {
+				if !errors.Is(err, boom) {
+					t.Fatalf("EffectiveConfig = %+v, %v; want the read error", cfg, err)
+				}
+				if s.TemplateStorageNeverConfigured(&models.Template{ID: 1}) {
+					t.Error("TemplateStorageNeverConfigured = true on a read error")
+				}
+				return
+			}
+			if err != nil || cfg.S3Prefix != "p" || cfg.S3Bucket != "b" {
+				t.Fatalf("EffectiveConfig = %+v, %v; want the inline s3 config", cfg, err)
 			}
 		})
 	}

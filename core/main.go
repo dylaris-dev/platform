@@ -1098,12 +1098,15 @@ func main() {
 		Redis:       redisClient,
 		CoreID:      cfg.CoreID,
 		NewProvider: appState.CoreStorage.NewReachProvider,
-		ConfigFor: func() (storagereach.Config, bool) {
+		ConfigFor: func() (storagereach.Config, bool, error) {
 			cfg, err := appState.CoreStorage.EffectiveConfig()
-			if err != nil || !appState.CoreStorage.Configured() {
-				return storagereach.Config{}, false
+			if err != nil {
+				return storagereach.Config{}, false, err
 			}
-			return corestorage.ToReachConfig(cfg), true
+			if corestorage.Validate(cfg) != nil {
+				return storagereach.Config{}, false, nil
+			}
+			return corestorage.ToReachConfig(cfg), true, nil
 		},
 		OnlineCores: func(ctx context.Context) ([]string, error) {
 			return services.OnlineCoreIDs(ctx, redisClient)

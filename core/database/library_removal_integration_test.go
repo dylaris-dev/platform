@@ -58,4 +58,26 @@ func TestLibraryRemovalClearsTheLeftoversIntegration(t *testing.T) {
 	if n != 0 {
 		t.Errorf("feature_library_enabled is still set")
 	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM settings WHERE key = 'library_purge_pending'`).Scan(&n); err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("library_purge_pending rows = %d, want 1: the storage purge would never run", n)
+	}
+}
+
+// A fresh install never had the Library, so the storage purge must stay off:
+// its root may hold an unrelated library/ folder.
+func TestLibraryRemovalOnAFreshInstallLeavesThePurgeOffIntegration(t *testing.T) {
+	db := freshSchemaDB(t)
+	if err := applyLibraryRemoval(db); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM settings WHERE key = 'library_purge_pending'`).Scan(&n); err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("library_purge_pending set on a fresh install")
+	}
 }

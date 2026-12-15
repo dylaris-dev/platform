@@ -20,7 +20,7 @@ func testDeps(t *testing.T, root, coreID string, online []string) ServiceDeps {
 		Redis:       newReachTestRedis(t),
 		CoreID:      coreID,
 		NewProvider: sharedFactory(root),
-		ConfigFor:   func() (Config, bool) { return Config{Backend: "path", Path: "/mnt/shared"}, true },
+		ConfigFor:   func() (Config, bool, error) { return Config{Backend: "path", Path: "/mnt/shared"}, true, nil },
 		OnlineCores: func(context.Context) ([]string, error) { return online, nil },
 	}
 }
@@ -59,7 +59,7 @@ func TestSelfCheck_UnconfiguredStorageIsNotAFault(t *testing.T) {
 	// already handles that; flagging it here would put a red fleet banner on
 	// every new deployment.
 	deps := testDeps(t, t.TempDir(), "core-a", []string{"core-a"})
-	deps.ConfigFor = func() (Config, bool) { return Config{}, false }
+	deps.ConfigFor = func() (Config, bool, error) { return Config{}, false, nil }
 	svc := NewService(deps)
 
 	res := svc.SelfCheck(context.Background())
@@ -114,6 +114,27 @@ func TestSelfCheck_SecondConsecutiveNotSharedGates(t *testing.T) {
 
 	if svc.Status().Healthy() {
 		t.Fatal("still healthy after two consecutive not-shared passes; the fake-shared volume is never gated")
+	}
+}
+
+// A settings read that failed is not "unconfigured": answering it with ok
+// would un-gate a Core that was gated for unshared storage.
+func TestSelfCheck_ConfigReadErrorKeepsTheVerdict(t *testing.T) {
+	deps := testDeps(t, t.TempDir(), "core-a", []string{"core-a", "core-b"})
+	seedClaim(t, deps.Redis, "core-b")
+	svc := NewService(deps)
+	svc.SelfCheck(context.Background())
+	svc.SelfCheck(context.Background())
+	if svc.Status().Healthy() {
+		t.Fatal("setup: not gated after two not-shared passes")
+	}
+
+	deps.ConfigFor = func() (Config, bool, error) { return Config{}, false, errors.New("settings load timeout") }
+	svc.deps = deps
+	svc.SelfCheck(context.Background())
+
+	if svc.Status().Healthy() {
+		t.Fatal("a failed settings read un-gated the Core")
 	}
 }
 
@@ -391,7 +412,7 @@ func hungServiceUnderTestWithMiniredis(t *testing.T, selfCheckEvery, budget time
 		Redis:       rdb,
 		CoreID:      "core-a",
 		NewProvider: func(Config) (storage.StorageProvider, error) { return prov, nil },
-		ConfigFor:   func() (Config, bool) { return Config{Backend: "path", Path: "/mnt/shared"}, true },
+		ConfigFor:   func() (Config, bool, error) { return Config{Backend: "path", Path: "/mnt/shared"}, true, nil },
 		OnlineCores: func(context.Context) ([]string, error) { return []string{"core-a"}, nil },
 	}
 
@@ -665,7 +686,7 @@ func TestStart_TakesPartInEachRoundOnce(t *testing.T) {
 	inner := deps.NewProvider
 	var mu sync.Mutex
 	roundBuilds := 0
-	deps.ConfigFor = func() (Config, bool) { return Config{Backend: "path", Path: "/mnt/self"}, true }
+	deps.ConfigFor = func() (Config, bool, error) { return Config{Backend: "path", Path: "/mnt/self"}, true, nil }
 	deps.NewProvider = func(cfg Config) (storage.StorageProvider, error) {
 		if cfg.Path == "/mnt/shared" { // the staged round config, not the self-check's
 			mu.Lock()

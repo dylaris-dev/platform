@@ -218,6 +218,20 @@ func EnsureDistinctLocation(src, tgt Config, srcSubPrefix, tgtSubPrefix string) 
 	return nil
 }
 
+// EnsureRootAddressable refuses an s3 config whose prefix ends in a slash for
+// a data set handled through a provider at the storage root. NewProviderForConfig
+// joins the prefix raw: "p/" with the sub-prefix "ticket-attachments" is
+// "p//ticket-attachments", but with the empty root sub-prefix it trims to "p",
+// so the root provider writes and lists keys no namespace reader uses (and a
+// root listing recurses on an empty directory name). Rewriting the stored
+// prefix would move every object of such an install, so this only refuses.
+func EnsureRootAddressable(cfg Config) error {
+	if cfg.Backend == "s3" && strings.HasSuffix(cfg.S3Prefix, "/") && strings.Trim(cfg.S3Prefix, "/") != "" {
+		return fmt.Errorf("core storage: the s3 prefix %q ends with a slash, so the whole Core file storage cannot be moved automatically; use a prefix without a trailing slash for the target, or the manual flow for such a source", cfg.S3Prefix)
+	}
+	return nil
+}
+
 // BuildTargetProvider validates cfg and builds a provider scoped to
 // subPrefix. Validation reuses Validate - the same predicate
 // the settings form enforces - rather than a second copy of the rules.

@@ -34,10 +34,9 @@ func NewCoreStorageBackupAdapter(p StorageProvider) *CoreStorageBackupAdapter {
 // Provider is the textual name persisted in backup_storages.provider.
 func (a *CoreStorageBackupAdapter) Provider() string { return "core-storage" }
 
-// Put stores the stream. size is still DROPPED: neither underlying WriteFile
-// implementation needs a declared length. ctx is now threaded through.
-func (a *CoreStorageBackupAdapter) Put(ctx context.Context, key string, r io.Reader, _ int64) error {
-	return a.prov.WriteFile(ctx, key, r)
+// Put stores the stream, passing a known size on to an s3 backend.
+func (a *CoreStorageBackupAdapter) Put(ctx context.Context, key string, r io.Reader, size int64) error {
+	return WriteFileSized(ctx, a.prov, key, r, size)
 }
 
 // Get returns a reader for key. S3Provider.GetFile already normalizes a

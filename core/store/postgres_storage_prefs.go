@@ -41,9 +41,18 @@ func (s *PostgresStore) SetUserBackupsStoragePref(userID string, id *int) error 
 		userID, id); err != nil {
 		return fmt.Errorf("storage prefs: backups %s: %w", userID, err)
 	}
-	if _, err := tx.Exec(`UPDATE backup_storages SET is_default = COALESCE(id = $2, FALSE)
-		WHERE owner_id = $1 AND is_default IS DISTINCT FROM COALESCE(id = $2, FALSE)`, userID, id); err != nil {
+	// Clear first, then set: uq_backup_storages_owner_default is checked per
+	// row, so one statement flipping both rows fails whenever it visits the new
+	// default before the old one.
+	if _, err := tx.Exec(`UPDATE backup_storages SET is_default = FALSE
+		WHERE owner_id = $1 AND is_default AND id IS DISTINCT FROM $2`, userID, id); err != nil {
 		return fmt.Errorf("storage prefs: backups default %s: %w", userID, err)
+	}
+	if id != nil {
+		if _, err := tx.Exec(`UPDATE backup_storages SET is_default = TRUE
+			WHERE owner_id = $1 AND id = $2 AND is_default IS NOT TRUE`, userID, *id); err != nil {
+			return fmt.Errorf("storage prefs: backups default %s: %w", userID, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("storage prefs: backups %s: %w", userID, err)

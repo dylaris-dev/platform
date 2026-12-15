@@ -208,3 +208,45 @@ func sameIntPtr(a, b *int) bool {
 	}
 	return *a == *b
 }
+
+// Two own storages, A the default. Choosing B and then A again flips both rows;
+// a single UPDATE did that under the per-row unique index and failed with 23505
+// whenever it visited the new default first, on every retry.
+func TestIntegrationBackupsPrefSwitchesBetweenTwoOwnStorages(t *testing.T) {
+	db, st := integrationDB(t)
+	f := newFixture(t, st)
+
+	a, err := st.CreateBackupStorage(s3Storage(uniqueName("sw_a_"), &f.user.ID, true))
+	if err != nil {
+		t.Fatalf("storage A: %v", err)
+	}
+	b, err := st.CreateBackupStorage(s3Storage(uniqueName("sw_b_"), &f.user.ID, false))
+	if err != nil {
+		t.Fatalf("storage B: %v", err)
+	}
+	t.Cleanup(func() {
+		db.Exec(`DELETE FROM user_storage_prefs WHERE user_id = $1`, f.user.ID)
+		db.Exec(`DELETE FROM backup_storages WHERE id IN ($1, $2)`, a, b)
+	})
+
+	for _, step := range []struct {
+		name string
+		pick *int
+	}{
+		{"to B", &b}, {"back to A", &a}, {"to B again", &b}, {"to ours", nil}, {"to A", &a},
+	} {
+		if err := st.SetUserBackupsStoragePref(f.user.ID, step.pick); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		def, err := st.GetUserDefaultBackupStorage(f.user.ID)
+		if err != nil {
+			t.Fatalf("%s: default: %v", step.name, err)
+		}
+		switch {
+		case step.pick == nil && def != nil:
+			t.Errorf("%s: default = %d, want none", step.name, def.ID)
+		case step.pick != nil && (def == nil || def.ID != *step.pick):
+			t.Errorf("%s: default = %+v, want %d", step.name, def, *step.pick)
+		}
+	}
+}

@@ -73,9 +73,9 @@ func TestStorageReachStatusHandler_DoesNotSelfCheckOrStartARound(t *testing.T) {
 		// filesystem I/O. Counted anyway: ConfigFor is called unconditionally
 		// as observe's first step, configured or not, so the counter alone
 		// (not what it returns) is what proves whether SelfCheck ran again.
-		ConfigFor: func() (storagereach.Config, bool) {
+		ConfigFor: func() (storagereach.Config, bool, error) {
 			counters.configFor.Add(1)
-			return storagereach.Config{}, false
+			return storagereach.Config{}, false, nil
 		},
 		OnlineCores: func(ctx context.Context) ([]string, error) {
 			counters.onlineCores.Add(1)

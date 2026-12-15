@@ -115,6 +115,10 @@ func (p *S3Provider) WriteFile(ctx context.Context, path string, content io.Read
 	return p.os.Put(ctx, p.key(path), content, 0)
 }
 
+func (p *S3Provider) writeFileSized(ctx context.Context, path string, content io.Reader, size int64) error {
+	return p.os.Put(ctx, p.key(path), content, size)
+}
+
 // GetFile returns a reader for path, normalizing a recognised "object does
 // not exist" error to be errors.Is(err, fs.ErrNotExist)-comparable. Callers
 // (notably the storage migration's skip-if-exists probe,

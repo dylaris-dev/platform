@@ -61,8 +61,9 @@ type ServiceDeps struct {
 	// NewProvider builds a provider for a config.
 	NewProvider ProviderFactory
 	// ConfigFor returns the PERSISTED core storage config. The bool is false
-	// when storage is not configured at all.
-	ConfigFor func() (Config, bool)
+	// when storage is not configured at all. An error means it could not be
+	// read, which is not the same as unconfigured.
+	ConfigFor func() (Config, bool, error)
 	// OnlineCores returns the heartbeating Core ids.
 	OnlineCores func(context.Context) ([]string, error)
 	// Publish, when set, emits an SSE event. Optional.
@@ -330,7 +331,13 @@ func (s *Service) SelfCheck(ctx context.Context) CoreResult {
 func (s *Service) observe(ctx context.Context) (CoreResult, bool) {
 	me := s.deps.CoreID
 
-	cfg, configured := s.deps.ConfigFor()
+	cfg, configured, err := s.deps.ConfigFor()
+	if err != nil {
+		// Unknown is not "unconfigured": an ok here would un-gate a Core gated
+		// for unshared storage. Keep the last verdict until a read succeeds.
+		services.ReportOperatorError("storagereach", "could not read the Core storage config, skipping this self-check: %v", err)
+		return CoreResult{CoreID: me, Status: StatusOK}, false
+	}
 	if !configured {
 		// Not a fault: RequireCoreStorageConfigured already refuses the write
 		// routes, and a red fleet banner on every fresh install would train

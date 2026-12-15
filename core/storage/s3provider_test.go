@@ -39,6 +39,9 @@ type fakeObjectStore struct {
 	// multipartKeys records the object key each multipart operation last
 	// received, so a test can see the prefix a wrapper applied.
 	multipartKeys map[string]string
+
+	// putSizes records the size each Put was handed, per key.
+	putSizes map[string]int64
 }
 
 func newFakeObjectStore() *fakeObjectStore {
@@ -60,7 +63,11 @@ func (f *fakeObjectStore) enter(op string) error {
 	return f.failErr
 }
 
-func (f *fakeObjectStore) Put(_ context.Context, key string, r io.Reader, _ int64) error {
+func (f *fakeObjectStore) Put(_ context.Context, key string, r io.Reader, size int64) error {
+	if f.putSizes == nil {
+		f.putSizes = map[string]int64{}
+	}
+	f.putSizes[key] = size
 	if err := f.enter("Put"); err != nil {
 		// Consume part of the reader first. A real Put has already read some of
 		// the body by the time the transport fails, which is exactly why a retry

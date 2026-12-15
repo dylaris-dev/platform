@@ -675,15 +675,37 @@ func (r *StorageDataSetResolver) ResolveTarget(_ context.Context, sourceID strin
 			return nil, "", err
 		}
 	}
+	if sourceID == CoreStorageDataSetID {
+		// Both sides are walked or written through a provider at the storage
+		// ROOT, which a trailing-slash prefix makes address other keys than
+		// the namespace readers.
+		for _, c := range append([]corestorage.Config{tgtCfg}, loc.cfgs...) {
+			if err := corestorage.EnsureRootAddressable(c); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	for _, srcCfg := range loc.cfgs {
 		if err := corestorage.EnsureDistinctLocation(srcCfg, tgtCfg, loc.srcSubPrefix, loc.tgtSubPrefix); err != nil {
 			return nil, "", err
 		}
-		// A mirror nested in the target (or around it) is refused like an
-		// equal one: the source delete walks every mirror.
-		if sourceID == storagemigrate.DataSetModpacks && srcCfg.Backend != "s3" && tgtCfg.Backend != "s3" &&
-			pathNests(corestorage.Root(srcCfg, loc.srcSubPrefix), corestorage.Root(tgtCfg, loc.tgtSubPrefix)) {
-			return nil, "", fmt.Errorf("%w: the target directory and the source directory %q contain one another; pick a path outside it", corestorage.ErrTargetNestedLocation, srcCfg.Path)
+		// A target nested in the source (or around it) is refused like an
+		// equal one wherever the source side covers a whole directory: the
+		// core-storage data set walks its root, so a re-run lists the target's
+		// objects as source keys and deleteSource removes them; a modpack
+		// mirror delete walks every mirror. The modpacks s3 source lists only
+		// database keys, so containment there is harmless.
+		walksRoot := sourceID == CoreStorageDataSetID ||
+			(sourceID == storagemigrate.DataSetModpacks && srcCfg.Backend != "s3" && tgtCfg.Backend != "s3")
+		if !walksRoot {
+			continue
+		}
+		overlap, err := locationsOverlap(srcCfg, loc.srcSubPrefix, tgtCfg, loc.tgtSubPrefix)
+		if err != nil {
+			return nil, "", err
+		}
+		if overlap {
+			return nil, "", fmt.Errorf("%w: the target and the source location contain one another; pick a bucket, prefix or path outside the source", corestorage.ErrTargetNestedLocation)
 		}
 	}
 	prov, err := corestorage.BuildTargetProvider(tgtCfg, loc.tgtSubPrefix)
