@@ -106,7 +106,7 @@ Said plainly, because it is the first question anyone asks:
 
 A web **Panel** (Next.js) drives a Go **Core** API, which orchestrates one or more Go **Node** agents. Each Node talks to its local Docker daemon to create, start, stop, and manage Minecraft server containers — so a "server" in DYLARIS is just a managed Docker container with persistent data, networking, and lifecycle handled for you. State lives in **PostgreSQL/TimescaleDB**; **Redis/Valkey** is the coordination bus (queues, pub/sub, discovery, settings).
 
-It runs anywhere from a **single VPS** (everything on one host) up to a **Docker Swarm fleet** spanning multiple data-centre hosts, whose nodes must reach each other directly. Public domain-without-`ip:port` ingress is provided by a separate, optional **Gateway** repo (`dylaris-gateway`); without it, DYLARIS runs standalone in `ip_port` routing mode.
+It runs anywhere from a **single VPS** (everything on one host) up to a **Docker Swarm fleet** spanning multiple data-centre hosts, whose nodes must reach each other directly. Public domain-without-`ip:port` ingress is provided by the optional **managed Gateway**, a hosted Dylaris service ([dylaris.com/docs/managed-edge](https://dylaris.com/docs/managed-edge)); its code is not public. Without it, DYLARIS runs standalone in `ip_port` routing mode.
 
 Everything is self-hosted: your servers, your data, your infrastructure.
 
@@ -147,7 +147,7 @@ what any serious panel needs.
 - **First-run setup wizard** — browser-driven first-admin creation, plus lost-admin recovery.
 - **Moving servers between nodes** - an admin moves a server to another node from its Resources dialog, and optional auto-move rebalances opted-in idle servers off an overloaded node. With the Gateway the player address stays the same. On IP:Port the server takes the new node's address and keeps its port when that node's port range has it free; a managed server domain (A and SRV) follows on the next DNS pass. Proxies and the servers behind them are not moved on IP:Port yet.
 - **Warp** - pull external/home nodes behind NAT into the overlay network over an encrypted WireGuard tunnel (the machine joins the overlay, not the Swarm), and run servers on them as if they were in your DC. The panel generates the deploy kit for such a machine; see `NODE_EXTERNAL` / `NODE_TAGS` in [Configuration reference](#configuration-reference). **Needs the Gateway** (the Warp leader and the edge live there), which DYLARIS currently runs only as a managed service, so a self-hosted install without it cannot use Warp.
-- **Optional Gateway stack** — public ingress/proxy (edge), hub and link services for routing player traffic without exposing node IPs. Lives in a separate repo (`dylaris-gateway`).
+- **Optional managed Gateway** - public ingress/proxy (edge), hub and link services for routing player traffic without exposing node IPs. Run by Dylaris as a hosted service; there is no public self-hosted Gateway download.
 
 ## Architecture
 
@@ -813,8 +813,8 @@ Core's database, not in env vars, and Core only changes or deletes records whose
 name, type and value it wrote itself. Nothing else in Core touches DNS. Set `GATEWAY_HUB_URL` on Core so the panel's DNS form reaches
 the Hub. `DNS_UPDATER_ENABLED`, `DNS_PROVIDER`, `DNS_API_TOKEN`, `DNS_ZONE` and
 `DNS_ZONES` are ignored on Core; if any of them is still set, Core logs at boot
-which ones and that they belong on the hub service instead (see the
-`dylaris-gateway` repo).
+which ones and that they belong on the hub service instead (part of the
+managed Gateway).
 
 ### Node
 
@@ -962,7 +962,7 @@ These are set by the Node when it launches a container; they are listed for comp
 | `5432` | postgres | Database (internal) |
 | `6379` | redis | Cache + queues (internal) |
 
-> The optional Gateway stack adds public ingress ports (`25565` Minecraft) and the Warp leader (`25599/udp`); it no longer serves HTTP(S) (`80`/`443`) - see the `dylaris-gateway` repo.
+> The optional Gateway stack adds public ingress ports (`25565` Minecraft) and the Warp leader (`25599/udp`); it no longer serves HTTP(S) (`80`/`443`). The Gateway is a hosted Dylaris service, not part of this repo.
 
 ### Bedrock players (Mode A, managed gateway)
 
@@ -1093,7 +1093,7 @@ Traefik streams responses by default (no extra SSE buffering tweak needed).
 
 ### Gateway ingress
 
-Minecraft routing goes through the separate **Gateway** stack, not this proxy: the Edge is a pure Minecraft-TCP router and maps public `25565` to the player ingress. It no longer serves HTTP/HTTPS (the 80/443 web data-plane was removed in WS7). See the `dylaris-gateway` repo.
+Minecraft routing goes through the separate **Gateway** stack, not this proxy: the Edge is a pure Minecraft-TCP router and maps public `25565` to the player ingress. It no longer serves HTTP/HTTPS (the 80/443 web data-plane was removed in WS7). The Gateway is a hosted Dylaris service, not part of this repo.
 
 ### Real player IP (PROXY protocol)
 
