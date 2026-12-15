@@ -24,9 +24,12 @@ Newest release first. The format is fixed and checked in CI - see the
   This is a fix on our side; there is nothing to do on your machine.
 - An open server tab keeps checking your access, so it closes when that access is taken away.
 - Deleting your account also deletes the files you attached to support tickets.
+- Nodes are built with Go 1.26.12 and an updated SFTP library, which fix flaws in Go's HTTP handling and
+  a crash of the SFTP server. Your node picks this up on its own within about 15 minutes. `node`
 
 ### Fixes
-- Nothing.
+- Bedrock players on the newest app version (26.64 to 26.70) can join again; they were refused as outdated.
+  This is a fix on our side; there is nothing to do on your machine.
 
 ## 2026.11.26
 

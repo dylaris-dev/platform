@@ -22,6 +22,8 @@ Newest release first. The format is fixed and checked in CI - see the
 - Exported panel pages always carry the CSP and frame protection, and an open server tab keeps re-checking
   the viewer's access instead of staying open after it was revoked. `core`
 - Deleting an account, by hand or by the cleanup sweep, also deletes the files attached to its support tickets. `core`
+- Built with Go 1.26.12, golang.org/x/net 0.64.0 and pkg/sftp 1.13.13, which fix flaws in Go's HTTP and
+  multipart handling and a crash of the node's SFTP server under pipelined requests. `core` `node`
 
 ### Fixes
 - Users with a ticket role now get the ticket inbox and the staff actions, not only admins. `core` `panel`
