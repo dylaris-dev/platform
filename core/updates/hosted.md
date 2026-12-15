@@ -11,6 +11,23 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.15
+
+### Features
+- Nothing.
+
+### Breaking
+- Nothing.
+
+### Security
+- Uploads to the panel are now checked before anything is stored, and leftover temporary files are removed.
+  This is a fix on our side; there is nothing to do on your machine.
+- An open server tab keeps checking your access, so it closes when that access is taken away.
+- Deleting your account also deletes the files you attached to support tickets.
+
+### Fixes
+- Nothing.
+
 ## 2026.11.26
 
 ### Features

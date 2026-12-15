@@ -8,6 +8,24 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.15
+
+### Features
+- Nothing.
+
+### Breaking
+- Nothing.
+
+### Security
+- File and upload requests no longer write their body to Core's disk before the access check, and temporary
+  upload files are always removed, also when a request fails. `core`
+- Exported panel pages always carry the CSP and frame protection, and an open server tab keeps re-checking
+  the viewer's access instead of staying open after it was revoked. `core`
+- Deleting an account, by hand or by the cleanup sweep, also deletes the files attached to its support tickets. `core`
+
+### Fixes
+- Users with a ticket role now get the ticket inbox and the staff actions, not only admins. `core` `panel`
+
 ## 2026.11.26
 
 ### Features
