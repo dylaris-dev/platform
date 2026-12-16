@@ -29,7 +29,7 @@ Newest release first. The format is fixed and checked in CI - see the
 
 ### Fixes
 - Bedrock players on the newest app version (26.64 to 26.70) can join again; they were refused as outdated.
-  This is a fix on our side; there is nothing to do on your machine.
+  The Bedrock translator at our edge was updated on 2026-12-15; there is nothing to do on your machine.
 
 ## 2026.11.26
 
