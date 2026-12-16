@@ -53,7 +53,7 @@ func TestATenantWriteRefusesALinkToANodeFile(t *testing.T) {
 			return w.(io.Closer).Close()
 		}},
 		{"sftp truncate", func(t *testing.T, sm *StorageManager, rel string) error {
-			r := &sftp.Request{Method: "Setstat", Filepath: "s/" + rel, Flags: 0x1, Attrs: []byte{0, 0, 0, 0, 0, 0, 0, 0}}
+			r := setstatSizeRequest(t, "s/"+rel, 0)
 			return newVirtualFS(refs, sm, nil, "ivy").Filecmd(r)
 		}},
 		{"beam save", func(t *testing.T, sm *StorageManager, rel string) error {
