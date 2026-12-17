@@ -1,7 +1,9 @@
 package packs
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -259,8 +261,9 @@ func (h *PacksHandler) resolveMigrationTargets(content []models.BuildContentEntr
 // modversion in place, so a shared row would let a later update of the new
 // build silently rewrite the source build's content too.
 //
-// The storage object itself is shared. Nothing deletes a modpack content object
-// except a replace/update, and those now always write to a fresh key first.
+// The storage object itself is shared and goes with the last row that names it,
+// so the copy is made from the source row as it is now, not as it was read
+// before Modrinth was asked.
 func (h *PacksHandler) copyUploadedContent(ownerID string, e models.BuildContentEntry, target *models.PackBuild) (int, error) {
 	modID, err := h.d.Store.UpsertMod(&models.Mod{
 		OwnerID:     ownerID,
@@ -271,10 +274,10 @@ func (h *PacksHandler) copyUploadedContent(ownerID string, e models.BuildContent
 	if err != nil {
 		return 0, err
 	}
-	mv := e.Modversion
-	mv.ID = 0
-	mv.ModID = modID
-	mvID, err := h.d.Store.CreateModversion(&mv)
+	mvID, err := h.d.Store.CopyUploadedModversion(e.ID, modID, e.StorageKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, errors.New("the file was removed or replaced in the source build meanwhile")
+	}
 	if err != nil {
 		return 0, err
 	}

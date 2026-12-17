@@ -173,7 +173,7 @@ func DownloadAllowed(ctx context.Context, rawURL string, max int64) ([]byte, err
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+	if refusedForGood(resp) {
 		return nil, fmt.Errorf("%w: %s answered %d", ErrDownloadRefused, u.Hostname(), resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -187,6 +187,19 @@ func DownloadAllowed(ctx context.Context, rawURL string, max int64) ([]byte, err
 		return nil, fmt.Errorf("%w: larger than %d bytes", ErrDownloadRefused, max)
 	}
 	return data, nil
+}
+
+// refusedForGood tells an answer that stays the same (gone, taken down, login
+// required) from one a later try may change. GitHub answers 403 for its rate
+// limits too, and says so in the headers.
+func refusedForGood(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	case http.StatusForbidden:
+		return resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-RateLimit-Remaining") != "0"
+	}
+	return resp.StatusCode >= 400 && resp.StatusCode < 500
 }
 
 // MrpackFile is one manifest entry, with everything the import needs.

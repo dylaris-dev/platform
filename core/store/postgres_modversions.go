@@ -78,6 +78,21 @@ func (s *PostgresStore) CreateModversion(mv *models.Modversion) (int, error) {
 	return id, err
 }
 
+// CopyUploadedModversion locks the source row while it copies it: a removal
+// either waits and then counts the copy, or won and leaves nothing to copy. A
+// plain insert could point at an object that was just deleted.
+func (s *PostgresStore) CopyUploadedModversion(id, modID int, storageKey string) (int, error) {
+	var newID int
+	err := s.db.QueryRow(`INSERT INTO modversions
+		(mod_id, version, filesize, storage_key, md5, sha1, sha512, source, target_path,
+		 modrinth_project_id, modrinth_version_id, modrinth_version_number, modrinth_game_versions, modrinth_download_url)
+		SELECT $2::int, version, filesize, storage_key, md5, sha1, sha512, source, target_path,
+		 modrinth_project_id, modrinth_version_id, modrinth_version_number, modrinth_game_versions, modrinth_download_url
+		FROM modversions WHERE id=$1 AND storage_key=$3 FOR SHARE
+		RETURNING id`, id, modID, storageKey).Scan(&newID)
+	return newID, err
+}
+
 func (s *PostgresStore) UpdateModversion(mv *models.Modversion) error {
 	_, err := s.db.Exec(`UPDATE modversions SET
 		version=$1, filesize=$2, storage_key=$3, md5=$4, sha1=$5, sha512=$6,

@@ -42,6 +42,10 @@ const (
 
 var errMembershipUnknown = errors.New("the Modrinth team membership could not be checked")
 
+// ErrNoUsablePAT is LoadPAT's answer for a user without a readable token. Any
+// other error means the token could not be looked up.
+var ErrNoUsablePAT = errors.New("no Modrinth PAT configured")
+
 // PATLoader loads and decrypts a user's Modrinth PAT.
 type PATLoader interface {
 	LoadPAT(userID string) (pat string, username string, err error)
@@ -86,7 +90,7 @@ func MembershipFor(ctx context.Context, st store.Store, pats PATLoader, userID, 
 }
 
 // AskModrinthMembership asks Modrinth with the user's own token. An error
-// means "Modrinth did not answer"; a rejected or missing token is an answer
+// means "Modrinth or the database did not answer"; a rejected or missing token is an answer
 // (token_invalid), keeping the last known permissions and confirmation.
 func AskModrinthMembership(ctx context.Context, pats PATLoader, userID, projectID string, cached *models.ModrinthMembership) (*models.ModrinthMembership, error) {
 	lapsed := func(listed bool) (*models.ModrinthMembership, error) {
@@ -103,8 +107,11 @@ func AskModrinthMembership(ctx context.Context, pats PATLoader, userID, projectI
 		return lapsed(false)
 	}
 	pat, _, err := pats.LoadPAT(userID)
-	if err != nil {
+	if errors.Is(err, ErrNoUsablePAT) {
 		return lapsed(false)
+	}
+	if err != nil {
+		return nil, err
 	}
 	mc := NewModrinthClient(pat)
 	modrinthUser, _, err := mc.CurrentUser(ctx)

@@ -168,18 +168,19 @@ func (h *ModrinthPATHandler) validatePAT(ctx context.Context, plaintext string) 
 
 // LoadPAT decrypts and returns the plaintext PAT for outgoing publishing
 // calls. Exported so the modpacks-publish handler can use it without
-// duplicating the crypto wiring.
+// duplicating the crypto wiring. A missing or undecryptable token is
+// services.ErrNoUsablePAT; a failed read is not.
 func (h *ModrinthPATHandler) LoadPAT(userID string) (string, string, error) {
 	pat, err := h.d.Store.GetModrinthPAT(userID)
 	if err != nil {
 		return "", "", err
 	}
 	if pat == nil {
-		return "", "", fmt.Errorf("no Modrinth PAT configured")
+		return "", "", services.ErrNoUsablePAT
 	}
 	plaintext, err := crypto.Decrypt(h.key(), pat.Ciphertext)
 	if err != nil {
-		return "", "", fmt.Errorf("decrypt: %w", err)
+		return "", "", fmt.Errorf("%w: decrypt: %w", services.ErrNoUsablePAT, err)
 	}
 	return string(plaintext), pat.ModrinthUsername, nil
 }

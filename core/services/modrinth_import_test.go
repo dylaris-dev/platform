@@ -107,18 +107,25 @@ func TestDownloadAllowedTellsGoneFromUnavailable(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		code  int
+		head  string // "Name: value"
 		body  string
 		to    string
 		err   error
 		final bool
 	}{
-		{"not found", 404, "", "", nil, true},
-		{"gone", 410, "", "", nil, true},
-		{"over the cap", 200, "more than ten bytes", "", nil, true},
-		{"redirect off the allowlist", 302, "", "https://example.com/x", nil, true},
-		{"server error", 503, "", "", nil, false},
-		{"rate limited", 429, "", "", nil, false},
-		{"network error", 0, "", "", errors.New("connection reset"), false},
+		{"not found", 404, "", "", "", nil, true},
+		{"gone", 410, "", "", "", nil, true},
+		{"taken down (DMCA)", 451, "", "", "", nil, true},
+		{"login required", 401, "", "", "", nil, true},
+		{"forbidden", 403, "", "", "", nil, true},
+		{"forbidden by GitHub's rate limit", 403, "X-RateLimit-Remaining: 0", "", "", nil, false},
+		{"forbidden for now", 403, "Retry-After: 60", "", "", nil, false},
+		{"over the cap", 200, "", "more than ten bytes", "", nil, true},
+		{"redirect off the allowlist", 302, "", "", "https://example.com/x", nil, true},
+		{"server error", 503, "", "", "", nil, false},
+		{"rate limited", 429, "", "", "", nil, false},
+		{"request timeout", 408, "", "", "", nil, false},
+		{"network error", 0, "", "", "", errors.New("connection reset"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			importHTTP.Transport = publishingContractTransport(func(r *http.Request) (*http.Response, error) {
@@ -128,6 +135,9 @@ func TestDownloadAllowedTellsGoneFromUnavailable(t *testing.T) {
 				h := http.Header{}
 				if tc.to != "" {
 					h.Set("Location", tc.to)
+				}
+				if k, v, ok := strings.Cut(tc.head, ": "); ok {
+					h.Set(k, v)
 				}
 				return &http.Response{StatusCode: tc.code, Header: h, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
 			})

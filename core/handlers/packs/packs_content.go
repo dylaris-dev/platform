@@ -451,6 +451,23 @@ func (h *PacksHandler) UploadContent(w http.ResponseWriter, r *http.Request) {
 	if mv.StorageKey == "" {
 		// Linked: the row is a reference now, so the stored upload goes.
 		h.deleteIfUnreferenced(context.WithoutCancel(r.Context()), prov, key)
+	} else if _, exists, serr := prov.Stat(r.Context(), key); serr != nil || !exists {
+		// Another build held the same file and dropped it after the put but
+		// before this row counted as a reference: store it again.
+		// ponytail: a delete already past its count can still land after this
+		// check; an advisory lock on the key if that ever happens.
+		herr := upErr(http.StatusInternalServerError, "Failed to read upload")
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			_, herr = h.storeUploadedContent(r.Context(), prov, f, hdr, fileName, contentType, owner, slug, uploadContentOptions{targetPath: targetPath, archive: archive})
+		}
+		if herr != nil {
+			if derr := h.d.Store.DeleteUnusedModversion(mvID); derr != nil {
+				log.Printf("packs: modversion %d has no stored file and was not removed: %v", mvID, derr)
+			}
+			h.deleteIfUnreferenced(context.WithoutCancel(r.Context()), prov, key)
+			httpx.SendJSONError(w, herr.msg, herr.status)
+			return
+		}
 	}
 	if err := h.attachNew(b, mvID, side); err != nil {
 		h.deleteIfUnreferenced(context.WithoutCancel(r.Context()), prov, key)

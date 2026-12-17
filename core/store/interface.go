@@ -1216,6 +1216,9 @@ type Store interface {
 	UpsertMod(m *models.Mod) (int, error)
 	GetModBySlug(ownerID, slug string) (*models.Mod, error)
 	CreateModversion(mv *models.Modversion) (int, error)
+	// CopyUploadedModversion files a second row for the object of modversion id
+	// under modID. sql.ErrNoRows: that row is gone or holds another object now.
+	CopyUploadedModversion(id, modID int, storageKey string) (int, error)
 	UpdateModversion(mv *models.Modversion) error
 	GetModversion(id int) (*models.Modversion, error)
 	FindModversionBySHA1(ownerID, sha1 string) (*models.Modversion, error)

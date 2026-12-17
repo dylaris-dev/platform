@@ -1,9 +1,12 @@
 package database
 
 import (
+	"database/sql"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"dylaris-core/models"
 	"dylaris-core/store"
@@ -228,5 +231,57 @@ func TestIntegrationOneBuildPerImportedVersion(t *testing.T) {
 	}
 	if b, err = st.GetPackBuild(id); err != nil || b.Publishing {
 		t.Fatalf("an expired claim still counts: %+v, %v", b, err)
+	}
+}
+
+// A copied upload shares its stored object with the source row, so the copy
+// must see the source row or not happen: a removal that won deletes the object.
+func TestIntegrationCopyOfAnUploadNeedsItsSourceRow(t *testing.T) {
+	db := freshSchemaDB(t)
+	st := store.NewPostgresStore(db)
+	var owner string
+	if err := db.QueryRow(`INSERT INTO users (username, password, role) VALUES ('copy-owner', 'x', 'user') RETURNING id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	var mod, src int
+	if err := db.QueryRow(`INSERT INTO mods (owner_id, slug) VALUES ($1, 'm') RETURNING id`, owner).Scan(&mod); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO modversions (mod_id, version, filesize, storage_key, sha1, source, target_path)
+		VALUES ($1, 'u-1', 9, 'k', 'abc', 'upload', 'mods/x.jar') RETURNING id`, mod).Scan(&src); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.CopyUploadedModversion(src, mod, "k")
+	if err != nil || id == src {
+		t.Fatalf("copy: id %d, err %v", id, err)
+	}
+	if mv, err := st.GetModversion(id); err != nil || mv == nil || mv.StorageKey != "k" || mv.Version != "u-1" || mv.Filesize != 9 || mv.SHA1 != "abc" || mv.TargetPath != "mods/x.jar" || mv.Source != "upload" {
+		t.Fatalf("copied row %+v, err %v", mv, err)
+	}
+	if _, err := st.CopyUploadedModversion(src, mod, "other"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("a source that points elsewhere now: %v, want no rows", err)
+	}
+
+	// A removal in flight: the copy waits for it and then finds nothing.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM modversions WHERE id=$1`, src); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := st.CopyUploadedModversion(src, mod, "k"); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("the copy did not wait for the removal: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("after the removal: %v, want no rows", err)
 	}
 }
