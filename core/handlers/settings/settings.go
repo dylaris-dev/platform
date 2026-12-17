@@ -944,10 +944,23 @@ func beamManualOverride(req BeamSettings) string {
 
 // SaveBeamSettings POST /api/settings/beam - PANEL settings.write (RequireCap at the route).
 func (h *SettingsHandler) SaveBeamSettings(w http.ResponseWriter, r *http.Request) {
-	var req BeamSettings
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// The outer two win over the embedded ones, to tell a split sent as 0 from
+	// one not sent at all.
+	var body struct {
+		BeamSettings
+		Up   *int64 `json:"bwUpInternal"`
+		Down *int64 `json:"bwDownInternal"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.SendJSONError(w, "Invalid JSON", http.StatusBadRequest)
 		return
+	}
+	req := body.BeamSettings
+	if body.Up != nil {
+		req.BwUpInternal = *body.Up
+	}
+	if body.Down != nil {
+		req.BwDownInternal = *body.Down
 	}
 
 	// MinVersion is deliberately not read from the request: the floor lives in
@@ -978,21 +991,11 @@ func (h *SettingsHandler) SaveBeamSettings(w http.ResponseWriter, r *http.Reques
 	effectiveBw := req.BwLimit
 	if req.BwUpInternal > 0 || req.BwDownInternal > 0 {
 		effectiveBw = minNonZeroInt64(req.BwUpInternal, req.BwDownInternal)
-	} else if req.BwLimit > 0 {
-		// The panel posts back the limit this function derived from the splits.
-		// With both splits cleared since, it is not a limit anybody set, and
-		// taking it for one left the old cap in force with no way to remove it.
-		get, readErr := settingsReader(h.d.Store)
-		stored := func(k string) int64 { n, _ := strconv.ParseInt(get(k), 10, 64); return n }
-		derived := minNonZeroInt64(stored("beam.bw_up_internal"), stored("beam.bw_down_internal"))
-		if err := readErr(); err != nil {
-			log.Printf("beam settings: %v", err)
-			httpx.SendJSONError(w, "Could not read the stored Beam settings. Try again in a moment.", http.StatusServiceUnavailable)
-			return
-		}
-		if derived == req.BwLimit {
-			effectiveBw = 0
-		}
+	} else if body.Up != nil && body.Down != nil {
+		// The panel has no field for bwLimit and posts back what it loaded with
+		// the page, however old. Splits sent as 0 mean no limit; taking bwLimit
+		// for one brought the old cap back with no way to remove it.
+		effectiveBw = 0
 	}
 
 	pairs := []struct{ k, v string }{

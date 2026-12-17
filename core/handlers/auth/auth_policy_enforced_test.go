@@ -290,20 +290,25 @@ func TestExternalServerRecordsFollowTheKeysOwnCaps(t *testing.T) {
 		perms            []string
 		admin            bool
 		settings, adress bool
+		allowed          string // the operator's list for user keys
 	}{
-		{[]string{"overview.read"}, false, false, false},
-		{[]string{"overview.read"}, true, false, false},
-		{[]string{"overview.read", "sftp.access"}, true, false, true},
-		{[]string{"overview.read", "server.settings.write"}, false, true, false},
-		{[]string{"overview.read", "sftp.access"}, false, false, true},
+		{[]string{"overview.read"}, false, false, false, ""},
+		{[]string{"overview.read"}, true, false, false, ""},
+		{[]string{"overview.read", "sftp.access"}, true, false, true, ""},
+		{[]string{"overview.read", "server.settings.write"}, false, true, false, ""},
+		{[]string{"overview.read", "sftp.access"}, false, false, true, ""},
+		// Taken off the list after the key was minted. An admin's key is not on it.
+		{[]string{"overview.read", "server.settings.write", "sftp.access"}, false, false, false, "overview.read"},
+		{[]string{"overview.read", "server.settings.write"}, false, true, false, "overview.read,server.settings.write"},
+		{[]string{"overview.read", "server.settings.write", "sftp.access"}, true, true, true, "overview.read"},
 	} {
 		for _, list := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%v admin=%v list=%v", tc.perms, tc.admin, list), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%v admin=%v list=%v allowed=%v", tc.perms, tc.admin, list, tc.allowed), func(t *testing.T) {
 				owner := &models.User{ID: "owner-1", Username: "owner", IsAdmin: tc.admin}
 				srv := full()
 				fs := externalFixture(tc.perms, []string{"uuid-a"}, owner, map[string]*models.Server{"uuid-a": &srv})
 				fs.ownedServers, fs.fleetServers = []models.Server{full()}, []models.Server{full()}
-				fs.settings = map[string]string{"routing_mode": "gateway", "file_access_mode": "sftp"}
+				fs.settings = map[string]string{"routing_mode": "gateway", "file_access_mode": "sftp", "apikeys_user_allowed_caps": tc.allowed}
 				d := newAPIKeysAuthHandler(fs).d
 				d.Store = &keyRecordStore{fs}
 				h := NewAPIKeysHandler(d)

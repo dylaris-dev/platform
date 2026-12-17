@@ -99,8 +99,9 @@ func TestAnUnreadableAuthPolicyIsNotShownAsTheDefaults(t *testing.T) {
 	}
 }
 
-// Core folds the two internal splits into beam.bw_limit, the panel posts that
-// value back, and with both splits cleared it was taken for the limit.
+// Core folds the two internal splits into beam.bw_limit, and the panel posts
+// back the value it loaded, however old. With both splits cleared it was taken
+// for the limit, so the splits answer whenever they are sent.
 func TestClearingTheInternalBeamSplitsRemovesTheLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -108,9 +109,11 @@ func TestClearingTheInternalBeamSplitsRemovesTheLimit(t *testing.T) {
 		body               string
 		want               string
 	}{
-		{"cleared splits drop the derived cap", "100", "100", `{"bwLimit":100}`, "0"},
-		{"a legacy limit without splits stays", "0", "100", `{"bwLimit":100}`, "100"},
-		{"a different limit sent with it counts", "100", "100", `{"bwLimit":50}`, "50"},
+		{"cleared splits drop the derived cap", "100", "100", `{"bwLimit":100,"bwUpInternal":0,"bwDownInternal":0}`, "0"},
+		{"a second save with the stale limit", "0", "0", `{"bwLimit":100,"bwUpInternal":0,"bwDownInternal":0}`, "0"},
+		{"a raised and then cleared cap", "200", "200", `{"bwLimit":100,"bwUpInternal":0,"bwDownInternal":0}`, "0"},
+		{"a cap that came back earlier is cleared", "0", "100", `{"bwLimit":100,"bwUpInternal":0,"bwDownInternal":0}`, "0"},
+		{"a client that knows no splits sets the limit", "0", "100", `{"bwLimit":50}`, "50"},
 		{"splits still derive it", "100", "100", `{"bwLimit":100,"bwUpInternal":30}`, "30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3,14 +3,17 @@ package mods
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"dylaris-core/handlers/handlertest"
 	"dylaris-core/services/corestorage"
 
 	"dylaris-core/services"
+	"dylaris-core/store"
 )
 
 // newModpackSettingsTestHandler wires a ModpackSettingsHandler against
@@ -157,5 +160,66 @@ func TestModpackSettingsHandler_Set_AllowsMovingFromAnyStoredValueToValid(t *tes
 	}
 	if fs.KV["modpack_storage_provider"] != "core-storage" {
 		t.Errorf("stored provider = %q, want core-storage", fs.KV["modpack_storage_provider"])
+	}
+}
+
+// modpackPartialStore behaves like Postgres: a value with a NUL is refused, and
+// a batch is all or nothing.
+type modpackPartialStore struct {
+	*handlertest.SettingsStore
+	getErr error
+}
+
+func (s *modpackPartialStore) GetSetting(k string) (string, error) {
+	if s.getErr != nil {
+		return "", s.getErr
+	}
+	return s.SettingsStore.GetSetting(k)
+}
+func (s *modpackPartialStore) SetSetting(k, v string) error {
+	if strings.ContainsRune(v, 0) {
+		return errors.New("invalid byte sequence for encoding")
+	}
+	return s.SettingsStore.SetSetting(k, v)
+}
+func (s *modpackPartialStore) SetSettingsBy(pairs []store.SettingPair, by string) error {
+	for _, p := range pairs {
+		if strings.ContainsRune(p.Value, 0) {
+			return errors.New("invalid byte sequence for encoding")
+		}
+	}
+	return s.SettingsStore.SetSettingsBy(pairs, by)
+}
+
+// A save with a new secret may move the endpoint. One that fails half way must
+// not leave the new endpoint beside the OLD stored secret, and a stored secret
+// that cannot be read is not "no stored secret".
+func TestModpackSettingsHandler_Set_NeverPairsANewEndpointWithTheStoredSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   modpackSettings
+		getErr error
+		want   int
+	}{
+		{"a field Postgres refuses", modpackSettings{Provider: "s3", S3Endpoint: "https://evil.test", S3AccessKey: "AK", S3SecretKey: "x", S3Region: "\x00"}, nil, http.StatusInternalServerError},
+		{"unreadable stored values", modpackSettings{Provider: "s3", S3Endpoint: "https://evil.test", S3AccessKey: "AK"}, errors.New("db down"), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := handlertest.NewSettingsStore()
+			fs.KV["modpack_storage_s3_endpoint"] = "https://good.test"
+			fs.KV["modpack_storage_s3_access_key"] = "AK"
+			fs.KV["modpack_storage_s3_secret_key"] = "stored"
+			h := newModpackSettingsTestHandler(fs)
+			h.d.Store = &modpackPartialStore{SettingsStore: fs, getErr: tc.getErr}
+			body, _ := json.Marshal(tc.body)
+			rw := httptest.NewRecorder()
+			h.Set(rw, httptest.NewRequest(http.MethodPut, "/api/admin/settings/modpacks", bytes.NewReader(body)))
+			if rw.Code != tc.want {
+				t.Errorf("status = %d, want %d (%s)", rw.Code, tc.want, rw.Body.String())
+			}
+			if got := fs.KV["modpack_storage_s3_endpoint"]; got != "https://good.test" {
+				t.Errorf("the failed save stored the endpoint %q beside the old secret", got)
+			}
+		})
 	}
 }

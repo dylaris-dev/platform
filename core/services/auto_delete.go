@@ -87,10 +87,7 @@ func (s *AutoDeleteService) SetLinkACL(gw GatewayProvider, rdb *redis.Client, pr
 	s.provisioner = prov
 }
 
-// policySnapshot is what the service reads from the settings store on each
-// tick. Mirrors a subset of AuthPolicy — duplicated here on purpose
-// to avoid a services→handlers import cycle. The setting keys are the
-// stable contract between the two.
+// policySnapshot is the part of AuthPolicy the sweep needs, read on each tick.
 type policySnapshot struct {
 	Enabled          bool
 	InactiveDays     int
@@ -140,7 +137,13 @@ func (s *AutoDeleteService) runOnce(ctx context.Context) {
 	if s.leader != nil && !s.leader.IsLeader() {
 		return
 	}
-	policy := s.loadPolicy()
+	policy, err := s.loadPolicy()
+	if err != nil {
+		// The defaults are no substitute: with a longer period stored, they
+		// schedule accounts for deletion that the operator keeps.
+		log.Printf("auto-delete: skipped this sweep, policy unreadable: %v", err)
+		return
+	}
 	if !policy.Enabled {
 		return
 	}
@@ -150,39 +153,18 @@ func (s *AutoDeleteService) runOnce(ctx context.Context) {
 	s.processExecutions(ctx, policy)
 }
 
-func (s *AutoDeleteService) loadPolicy() policySnapshot {
-	p := policySnapshot{
-		Enabled:          false,
-		InactiveDays:     90,
-		HistoryGraceDays: 90,
-		WarningDays:      7,
-		Mode:             "anonymize",
+func (s *AutoDeleteService) loadPolicy() (policySnapshot, error) {
+	p, err := LoadAuthPolicy(s.store)
+	if err != nil {
+		return policySnapshot{}, err
 	}
-	if v, _ := s.store.GetSetting("auth.inactive_delete_enabled"); v != "" {
-		p.Enabled = v == "true"
-	}
-	if v, _ := s.store.GetSetting("auth.inactive_days_before_delete"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 1 {
-			p.InactiveDays = n
-		}
-	}
-	if v, _ := s.store.GetSetting("auth.history_grace_extra_days"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 {
-			p.HistoryGraceDays = n
-		}
-	}
-	if v, _ := s.store.GetSetting("auth.delete_email_warning_days"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 {
-			p.WarningDays = n
-		}
-	}
-	if v, _ := s.store.GetSetting("auth.deletion_mode"); v == "hard_delete" || v == "anonymize" {
-		p.Mode = v
-	}
-	return p
+	return policySnapshot{
+		Enabled:          p.InactiveDeleteEnabled,
+		InactiveDays:     p.InactiveDaysBeforeDelete,
+		HistoryGraceDays: p.HistoryGraceExtraDays,
+		WarningDays:      p.DeleteEmailWarningDays,
+		Mode:             p.DeletionMode,
+	}, nil
 }
 
 func (s *AutoDeleteService) processWarnings(_ context.Context, p policySnapshot) {

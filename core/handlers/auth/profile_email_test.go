@@ -338,3 +338,32 @@ func TestARenameKeepsTheCallersSession(t *testing.T) {
 		t.Fatal("the session cookie was not replaced, so the browser keeps the dead one")
 	}
 }
+
+// Whoever knew the password may have asked for an address change; its link
+// needs no session and would hand them the account back after the owner changed
+// the password, as after a reset.
+func TestChangingThePasswordWithdrawsAPendingAddress(t *testing.T) {
+	const newPass = "another long passphrase"
+	for _, tc := range []struct {
+		name string
+		body map[string]interface{}
+		want string
+	}{
+		{"password with the unchanged address", map[string]interface{}{"email": "me@example.test", "newPassword": newPass}, ""},
+		{"no password change", map[string]interface{}{"minecraftUsername": "Steve"}, "evil@example.test"},
+		{"a new address asked for in the same save", map[string]interface{}{"email": "mine@example.test", "newPassword": newPass}, "mine@example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newProfileStore(t, true)
+			captureAccountMail(t)
+			st.users["u-me"].PendingEmail = "evil@example.test"
+			_ = st.SetPendingEmail("u-me", "evil@example.test", "tok")
+			if w := saveProfile(t, st, tc.body); w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			if got := st.pending["u-me"]; got != tc.want {
+				t.Errorf("pending address = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

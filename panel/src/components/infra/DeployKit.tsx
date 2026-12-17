@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Callout from '@/components/server/Callout';
 import Link from 'next/link';
-import { Copy, Check, Terminal, Lock, ShoppingCart, ExternalLink, Link2 as LinkIcon, CircleAlert, Loader2, RefreshCcw } from 'lucide-react';
+import { Copy, Check, Eye, EyeOff, Terminal, Lock, ShoppingCart, ExternalLink, Link2 as LinkIcon, CircleAlert, Loader2, RefreshCcw } from 'lucide-react';
 import {
     nodeCompose, routeOnlyCompose, deployCli, deployIntro, composeFileName,
     DEPLOY_PORTAINER_NOTE, kitInput, watchtowerNote, managedLinkCompose, LINK_IMAGE,
@@ -46,17 +46,29 @@ export const DEPLOY_GRID =
 // the last thing on the page and pinning it does nothing but shorten it.
 export const DEPLOY_ASIDE_STICKY = '@min-[67.5rem]:sticky @min-[67.5rem]:top-6';
 
-export function CopyButton({ value, label, className }: { value: string; label?: string; className?: string }) {
+/** Copies value. False when the browser refuses, or has no clipboard at all (a panel on plain HTTP). */
+export async function writeClipboard(value: string): Promise<boolean> {
+    try {
+        await navigator.clipboard.writeText(value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function CopyButton({ value, label, className, onBlocked }: {
+    value: string; label?: string; className?: string;
+    /** The clipboard refused. Without it the text has to be selectable already. */
+    onBlocked?: () => void;
+}) {
     const [copied, setCopied] = useState(false);
     return (
         <button
             type="button"
             onClick={async () => {
-                try {
-                    await navigator.clipboard.writeText(value);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1800);
-                } catch { /* clipboard blocked (insecure context); the text is selectable anyway */ }
+                if (!await writeClipboard(value)) { onBlocked?.(); return; }
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1800);
             }}
             className={className || 'btn btn-secondary btn-sm shrink-0'}
         >
@@ -72,31 +84,52 @@ export function CopyButton({ value, label, className }: { value: string; label?:
  * compose file below, so the normal path never reads them at all.
  *
  * Still fully retrievable in the moment: only a hash is stored, so this is the
- * one chance to save it.
+ * one chance to save it. That is why a blocked clipboard reveals it, and why the
+ * revealed text is not inside a button, where not every browser can select it.
+ *
+ * copyOnClick: clicking the blurred value copies it instead of revealing it.
  */
-export function SecretField({ label, value, note }: { label: string; value: string; note?: string }) {
+export function SecretField({ label, value, note, copyOnClick }: { label: string; value: string; note?: string; copyOnClick?: boolean }) {
     const [shown, setShown] = useState(false);
+    const blocked = () => {
+        setShown(true);
+        toast('Your browser blocked the clipboard. Select the text and copy it by hand.', false);
+    };
+    const copy = async () => {
+        if (await writeClipboard(value)) toast('Copied.', true);
+        else blocked();
+    };
     return (
         <div className="space-y-1">
             <span className="srv-label">{label}</span>
             <div className="flex items-center gap-2">
+                {shown ? (
+                    <code className="input-mono block flex-1 min-w-0 rounded-md bg-(--base-03) px-3 py-2 break-all text-xs text-(--base-08) select-all">
+                        {value}
+                    </code>
+                ) : (
+                    <button
+                        type="button"
+                        onClick={copyOnClick ? copy : () => setShown(true)}
+                        aria-label={copyOnClick ? `Copy ${label}` : `Reveal ${label}`}
+                        title={copyOnClick ? 'Click to copy' : 'Click to reveal'}
+                        className="group flex-1 min-w-0 text-left rounded-md bg-(--base-03) px-3 py-2 hover:bg-(--base-04) transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--focus-ring)]"
+                    >
+                        <code className="input-mono block break-all text-xs text-(--base-08) blur-[5px] select-none">
+                            {value}
+                        </code>
+                    </button>
+                )}
                 <button
                     type="button"
                     onClick={() => setShown(s => !s)}
                     aria-label={shown ? `Hide ${label}` : `Reveal ${label}`}
-                    aria-pressed={shown}
-                    title={shown ? 'Hide' : 'Click to reveal'}
-                    className="group flex-1 min-w-0 text-left rounded-md bg-(--base-03) px-3 py-2 hover:bg-(--base-04) transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--focus-ring)]"
+                    title={shown ? 'Hide' : 'Reveal'}
+                    className="btn btn-secondary btn-icon btn-sm shrink-0"
                 >
-                    <code
-                        className={`input-mono block break-all text-xs text-(--base-08) transition-[filter] motion-reduce:transition-none ${
-                            shown ? 'select-all' : 'blur-[5px] select-none'
-                        }`}
-                    >
-                        {value}
-                    </code>
+                    {shown ? <EyeOff size={13} /> : <Eye size={13} />}
                 </button>
-                <CopyButton value={value} />
+                <CopyButton value={value} onBlocked={blocked} />
             </div>
             {note && <p className="text-xs text-(--base-07)">{note}</p>}
         </div>

@@ -1105,6 +1105,18 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 		user.MinecraftUsername = strings.TrimSpace(*req.MinecraftUsername)
 	}
 
+	// An address change still waiting may have been asked for by whoever knew
+	// the old password; its link needs no session and would hand the account
+	// back to them. Withdrawn first, as in the admin reset, so a failure is
+	// retried with the password. One asked for in this very save stays.
+	pendingWithdrawn := passwordChanged && !pendingSet && user.PendingEmail != ""
+	if pendingWithdrawn {
+		if err := h.d.Store.SetPendingEmail(user.ID, "", ""); err != nil {
+			httpx.SendJSONError(w, "Failed to withdraw the pending email change; the password was not changed", 500)
+			return
+		}
+	}
+
 	// Each field the form owns gets its own write; the username went through
 	// RenameUser above and the email goes through SetUserEmail below. This
 	// used to be one whole-row save from the row read before the bcrypt check,
@@ -1157,6 +1169,8 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 		// Said here because it decides the next sign-in: with the policy on, the
 		// account stays usable now and asks for the confirmation at next login.
 		out["message"] = "Profile updated. We sent a link to your new address - confirm it before you next sign in."
+	} else if pendingWithdrawn && !emailChanged {
+		out["message"] = "Profile updated. The email change that was waiting for confirmation was cancelled; enter the address again if you still want it."
 	}
 	if passwordChanged {
 		if !h.mayHoldSession(user) {

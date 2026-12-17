@@ -200,13 +200,23 @@ func (h *APIKeysHandler) APIKeyPowerGate(next http.HandlerFunc) http.HandlerFunc
 // externalKeyCaps is what the calling KEY holds on the servers in its scope.
 // What a record shows is bounded by it as well as by the owner's access: the
 // JVM flags and the start command can carry secrets, and a key minted to read
-// stats got them because its owner may.
-func externalKeyCaps(r *http.Request) *authz.Resolution {
+// stats got them because its owner may. A capability the operator took off the
+// list for user keys is not held, as in ownerStillHolds.
+func (h *APIKeysHandler) externalKeyCaps(r *http.Request, ownerIsAdmin bool) *authz.Resolution {
 	key := reqctx.APIKeyFromContext(r)
 	if key == nil {
 		return authz.ResolveAPIKey(nil, false)
 	}
-	return authz.ResolveAPIKey(key.Scope.Permissions, true)
+	perms := key.Scope.Permissions
+	if allowed := h.allowedUserKeyCaps(r); allowed != nil && !ownerIsAdmin {
+		perms = nil
+		for _, p := range key.Scope.Permissions {
+			if allowed[p] {
+				perms = append(perms, p)
+			}
+		}
+	}
+	return authz.ResolveAPIKey(perms, true)
 }
 
 // keySFTPCap is what shows a key the node's address, an admin's key included:
@@ -278,7 +288,7 @@ func (h *APIKeysHandler) ListExternalServers(w http.ResponseWriter, r *http.Requ
 	// the full server record (start command, JVM flags, ports, node) in front
 	// of a key that only had to name the server.
 	servers = access.ApplyResolvedTabPermissions(h.d.Authz, servers, ownerID, owner.Username)
-	keyCaps := externalKeyCaps(r)
+	keyCaps := h.externalKeyCaps(r, owner.IsAdmin)
 	out := make([]models.Server, 0, len(allowed))
 	for _, s := range servers {
 		if inScope[s.UUID] {
@@ -307,8 +317,8 @@ func (h *APIKeysHandler) GetExternalServer(w http.ResponseWriter, r *http.Reques
 	}
 	ownerID := APIKeyCallerID(r)
 	owner, oerr := h.d.Store.GetUserByID(ownerID)
-	keyCaps := externalKeyCaps(r)
 	isAdmin := oerr == nil && owner != nil && owner.IsAdmin
+	keyCaps := h.externalKeyCaps(r, isAdmin)
 	access.RedactNodeAddressOne(h.d.Store, func() bool { return services.GatewayRoutingEnabled(h.d.Store) }, keySFTPAccess(keyCaps, h.d.Authz, authz.Identity{UserID: ownerID, IsAdmin: isAdmin}), srv, isAdmin && keyCaps.HasCap(keySFTPCap), ownerID)
 	// Not short-cut on isAdmin: on a customer's machine the resolver treats an
 	// admin as a guest with whatever the owner granted.

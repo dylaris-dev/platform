@@ -2,6 +2,7 @@ package mods
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"dylaris-core/handlers/validate"
 	"dylaris-core/services"
 	"dylaris-core/services/corestorage"
+	"dylaris-core/store"
 )
 
 type ModpackSettingsHandler struct {
@@ -219,11 +221,25 @@ func (h *ModpackSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// One fresh read for everything below. A failed one is not "never saved":
+	// to the rebind guard that looked like no stored secret, and it stood aside.
+	read := store.FreshSettings(h.d.Store)
+	var readErr error
 	get := func(k string) string {
-		v, _ := h.d.Store.GetSetting(k)
+		v, err := read(k)
+		if services.SettingReadFailed(err) && readErr == nil {
+			readErr = err
+		}
 		return v
 	}
-	if modpackS3SecretRebound(req, get) {
+	storedProvider := get("modpack_storage_provider")
+	rebound := modpackS3SecretRebound(req, get)
+	if readErr != nil {
+		log.Printf("modpack settings: %v", readErr)
+		httpx.SendJSONError(w, "Could not read the stored modpack settings. Try again in a moment.", http.StatusServiceUnavailable)
+		return
+	}
+	if rebound {
 		httpx.SendJSONError(w, "the s3 endpoint, bucket or access key changed, so the stored secret cannot be reused - re-enter the secret access key with this change",
 			http.StatusBadRequest)
 		return
@@ -254,7 +270,6 @@ func (h *ModpackSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 	// A running storage migration copies from and switches the storage it read
 	// at Start, then deletes that source; the storage half of this form stays
 	// put until it ends. The rest of the form still saves.
-	storedProvider := get("modpack_storage_provider")
 	if storedProvider == "" {
 		storedProvider = "local"
 	}
@@ -290,28 +305,25 @@ func (h *ModpackSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 	// with the authoring flag added, one of the two screens would always show a
 	// half-truth. Features owns the flags, this screen owns storage.
 	// The GET still returns featureEnabled so this tab can display the state.
-	writes := []struct{ k, v string }{
-		{"modpack_storage_provider", req.Provider},
-		{"modpack_storage_paths", string(pathsJSON)},
-		{"modpack_storage_s3_endpoint", req.S3Endpoint},
-		{"modpack_storage_s3_bucket", req.S3Bucket},
-		{"modpack_storage_s3_region", req.S3Region},
-		{"modpack_storage_s3_access_key", req.S3AccessKey},
-		{"modpack_update_check_interval_hours", strconv.Itoa(uch)},
-		{corestorage.KeyModpackConnectionID, corestorage.ConnIDSetting(req.ConnectionID)},
-		{"core_public_url", req.CorePublicURL},
-	}
-	for _, kv := range writes {
-		if err := h.d.Store.SetSetting(kv.k, kv.v); err != nil {
-			httpx.SendJSONError(w, "Save failed: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+	writes := []store.SettingPair{
+		{Key: "modpack_storage_provider", Value: req.Provider},
+		{Key: "modpack_storage_paths", Value: string(pathsJSON)},
+		{Key: "modpack_storage_s3_endpoint", Value: req.S3Endpoint},
+		{Key: "modpack_storage_s3_bucket", Value: req.S3Bucket},
+		{Key: "modpack_storage_s3_region", Value: req.S3Region},
+		{Key: "modpack_storage_s3_access_key", Value: req.S3AccessKey},
+		{Key: "modpack_update_check_interval_hours", Value: strconv.Itoa(uch)},
+		{Key: corestorage.KeyModpackConnectionID, Value: corestorage.ConnIDSetting(req.ConnectionID)},
+		{Key: "core_public_url", Value: req.CorePublicURL},
 	}
 	if req.S3SecretKey != "" {
-		if err := h.d.Store.SetSetting("modpack_storage_s3_secret_key", req.S3SecretKey); err != nil {
-			httpx.SendJSONError(w, "Save failed: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+		writes = append(writes, store.SettingPair{Key: "modpack_storage_s3_secret_key", Value: req.S3SecretKey})
+	}
+	// All or nothing: a save that failed half way left the new endpoint beside
+	// the OLD stored secret.
+	if err := h.d.Store.SetSettingsBy(writes, ""); err != nil {
+		httpx.SendJSONError(w, "Save failed: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	// Only modpack_settings.changed: features.changed belonged to the flag write

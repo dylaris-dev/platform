@@ -3,7 +3,8 @@
 import Checkbox from '@/components/ui/Checkbox';
 import Select from '@/components/ui/Select';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Key, Plus, Copy, Trash2, AlertTriangle, Shield, X, EyeOff, RefreshCw, MoreVertical } from 'lucide-react';
+import { Key, Plus, Trash2, AlertTriangle, Shield, X, EyeOff, RefreshCw, MoreVertical } from 'lucide-react';
+import { SecretField } from '@/components/infra/DeployKit';
 import PageHeader from '@/components/ui/PageHeader';
 import Section from '@/components/ui/Section';
 import EmptyState from '@/components/ui/EmptyState';
@@ -454,21 +455,8 @@ export default function ApiKeysPage() {
                                     without downtime. Rolling again before then ends it immediately.
                                 </p>
                             )}
-                            {/* Blurred like the deploy-kit secrets (this dialog is often open while screen-sharing);
-                                a click copies it, which is all anyone needs the key for here. */}
-                            <button
-                                type="button"
-                                onClick={() => { navigator.clipboard.writeText(revealedKey.plaintext).then(() => showToast('Copied.', true), () => showToast('Copy failed. Your browser blocked the clipboard.', false)); }}
-                                title="Click to copy"
-                                aria-label={`Copy the key ${revealedKey.name}`}
-                                className="w-full flex items-center gap-3 p-3 rounded-md bg-(--base-02) border border-(--base-04) hover:bg-(--base-03) transition-colors cursor-pointer text-left focus-visible:outline-none focus-visible:[box-shadow:var(--focus-ring)]"
-                            >
-                                <code className="flex-1 min-w-0 font-mono text-sm break-all blur-[5px] select-none">{revealedKey.plaintext}</code>
-                                <span className="shrink-0 flex items-center gap-1 text-xs text-(--base-08)">
-                                    <Copy size={12} />
-                                    Click to copy
-                                </span>
-                            </button>
+                            {/* Blurred: this dialog is often open while screen-sharing. */}
+                            <SecretField label="API key" value={revealedKey.plaintext} copyOnClick />
                         </div>
                         <div className="modal-footer">
                             <button onClick={() => setRevealedKey(null)} className="btn btn-primary">
