@@ -540,3 +540,8 @@ func TestGetServerProxyProtocolReportsWhatThePingShowed(t *testing.T) {
 		t.Fatalf("reported 0: %v", got)
 	}
 }
+
+func (f *proxyProtoFakeStore) GetManagedRouteClaim(string) (*store.ManagedRouteClaim, error) {
+	return nil, nil
+}
+func (f *proxyProtoFakeStore) RecordManagedRoutes([]store.ManagedRouteSeen) error { return nil }

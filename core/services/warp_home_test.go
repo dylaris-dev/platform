@@ -161,7 +161,8 @@ func TestReconcileHomes(t *testing.T) {
 			home: "leader-02", alive: []string{"leader-01", "leader-02"}, disabled: "leader-02",
 			passes:   []time.Duration{0},
 			wantHome: "leader-01",
-			want01:   []string{"add_peer:pub1"}, // a disabled row is not a target for commands
+			// Disabled, not stopped: it goes on serving every peer it is not told to drop.
+			want01: []string{"add_peer:pub1"}, want02: []string{"remove_peer:pub1"},
 		},
 		{
 			name: "no live leader anywhere keeps the peer where it is",

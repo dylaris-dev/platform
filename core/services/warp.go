@@ -28,7 +28,7 @@ type warpStore interface {
 	DeleteWarpPeerByPubkey(pubkey string) error
 	ListWarpPeersByRegion(region string) ([]store.WarpPeer, error)
 	CountWarpPeersByRegion() (map[string]int, error)
-	EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (wgIP string, evicted string, err error)
+	EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (wgIP, evicted, evictedRegion string, err error)
 	ListWarpRegions() ([]store.WarpRegion, error)
 	GetWarpRegion(region string) (*store.WarpRegion, error)
 	ListWarpLeaders() ([]store.WarpLeader, error)
@@ -237,6 +237,13 @@ func rpushLeaderQueue(ctx context.Context, rdb *redis.Client, leaderID string, b
 	})
 	return err
 }
+
+// RequestResync has the watcher send leaderID the peers it should hold, which
+// replaces whatever it holds. The leader asks the same way when it boots.
+func (s *WarpService) RequestResync(ctx context.Context, leaderID string) error {
+	return s.redis.Set(ctx, s.resyncKey(leaderID), leaderID, 0).Err()
+}
+
 func (s *WarpService) resyncKey(leaderID string) string {
 	return "dylaris:warp:" + leaderID + ":resync-request"
 }
@@ -277,9 +284,11 @@ func LeaderAnnouncing(ctx context.Context, rdb *redis.Client, leaderID string) (
 	return n > 0, nil
 }
 
-// pushToRegion fans a command out to every enabled leader of the region. It is
-// best-effort: a Redis push failure (or a region with no leader yet) does not fail
-// the caller, because the per-leader resync covers a leader that missed a command.
+// pushToRegion fans a remove out to every leader of the region, disabled ones
+// included: disabling only takes the endpoint away from clients, the process
+// goes on serving the peers it has. It is best-effort: a Redis push failure (or
+// a region with no leader yet) does not fail the caller, because the per-leader
+// resync covers a leader that missed a command.
 func (s *WarpService) pushToRegion(ctx context.Context, region string, cmd map[string]interface{}) {
 	leaders, err := s.warp.ListWarpLeaders()
 	if err != nil {
@@ -292,7 +301,7 @@ func (s *WarpService) pushToRegion(ctx context.Context, region string, cmd map[s
 		return
 	}
 	for _, l := range leaders {
-		if l.Region != region || !l.Enabled {
+		if l.Region != region {
 			continue
 		}
 		if err := rpushLeaderQueue(ctx, s.redis, l.LeaderID, b); err != nil {
@@ -602,7 +611,7 @@ func (s *WarpService) Enroll(ctx context.Context, key store.WarpAPIKey, pubkey s
 	}
 
 	// Atomic: policy enforcement + IP allocation + insert under one tx + advisory lock.
-	wgIP, evicted, err := s.warp.EnrollPeerTx(key.ID, limit, key.OnNewConn, pubkey, key.FixedWGIP, region,
+	wgIP, evicted, evictedRegion, err := s.warp.EnrollPeerTx(key.ID, limit, key.OnNewConn, pubkey, key.FixedWGIP, region,
 		func(taken map[string]bool) (string, error) { return NextFreeIP(reg.Subnet, taken) })
 	if err != nil {
 		if errors.Is(err, store.ErrWarpLimitReached) {
@@ -614,7 +623,7 @@ func (s *WarpService) Enroll(ctx context.Context, key store.WarpAPIKey, pubkey s
 	// Fan out leader commands after the DB commit (best-effort; resync covers a
 	// leader that was down). Evicted peer (kill_old) is removed from every mirror.
 	if evicted != "" {
-		s.pushToRegion(ctx, region, map[string]interface{}{"type": "remove_peer", "pubkey": evicted})
+		s.pushToRegion(ctx, evictedRegion, removePeerCmd(evicted))
 	}
 
 	// F3: pin a fresh peer's home to the region's freest leader so it does not
@@ -699,7 +708,7 @@ func (s *WarpService) DisconnectKeyPeers(ctx context.Context, keyID int) int {
 
 // --- Resync ---
 
-// processResync iterates the enabled leaders and, for any with a pending
+// processResync iterates the leaders and, for any with a pending
 // per-leader resync-request, pushes that leader's full region peer set as a
 // `resync` command then clears the request. Per-leader keys mean mirror leaders
 // no longer clobber each other (the single-key bug of the single-hub version).
@@ -711,9 +720,8 @@ func (s *WarpService) processResync(ctx context.Context) error {
 		return err
 	}
 	for _, l := range leaders {
-		if !l.Enabled {
-			continue
-		}
+		// A disabled leader is answered too: its homed set is what it may still
+		// hold, which is empty once reconcileHomes has moved its peers.
 		_, err := s.redis.Get(ctx, s.resyncKey(l.LeaderID)).Result()
 		if err == redis.Nil {
 			continue
@@ -774,8 +782,10 @@ func (s *WarpService) reconcileHomes(ctx context.Context, now time.Time) error {
 		s.deadSince = map[string]time.Time{}
 	}
 	byRegion := map[string][]string{}
-	usable := map[string]bool{} // enabled and not dead past the grace
+	all := map[string][]string{} // disabled ones too: they keep what they hold
+	usable := map[string]bool{}  // enabled and not dead past the grace
 	for _, l := range leaders {
+		all[l.Region] = append(all[l.Region], l.LeaderID)
 		if !l.Enabled {
 			continue
 		}
@@ -814,7 +824,7 @@ func (s *WarpService) reconcileHomes(ctx context.Context, now time.Time) error {
 				continue
 			}
 			s.pushAddPeer(ctx, target, p.Pubkey, p.WGIP)
-			for _, id := range ids {
+			for _, id := range all[region] {
 				if id != target {
 					s.pushToLeader(ctx, id, removePeerCmd(p.Pubkey))
 				}

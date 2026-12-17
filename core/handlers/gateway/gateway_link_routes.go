@@ -101,6 +101,7 @@ func (h *GatewayHandler) effectiveRouteLimit(userID string) (*int64, error) {
 type routeStats struct {
 	ours, custom int
 	ownsDomain   bool
+	bases        []string // our domains, as the count above used them
 }
 
 // ownerRouteStats counts the tenant's addresses on our domains and, in the same
@@ -123,7 +124,12 @@ func (h *GatewayHandler) ownerRouteStats(userID, domain string) (routeStats, err
 	if err != nil {
 		return st, err
 	}
-	bases := h.ourBaseDomains()
+	raw, err := h.d.Store.GetSetting(services.HosterDomainsSettingKey)
+	if services.SettingReadFailed(err) {
+		return st, err
+	}
+	bases := services.HosterBaseDomains(raw)
+	st.bases = bases
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	count := func(d string) {
 		if services.DomainIsOurs(d, bases) {
@@ -182,12 +188,6 @@ func (h *GatewayHandler) customDomainCapError(userID string, held int) (string, 
 		return "", nil
 	}
 	return fmt.Sprintf("You have reached the limit of %d routes on your own domains.", *limit), nil
-}
-
-// ourBaseDomains is the hoster list the route cap is measured against.
-func (h *GatewayHandler) ourBaseDomains() []string {
-	raw, _ := h.d.Store.GetSetting(services.HosterDomainsSettingKey)
-	return services.HosterBaseDomains(raw)
 }
 
 // resolveOwnedLinkToken confirms the caller owns the link kit identified by
@@ -322,6 +322,10 @@ func (h *GatewayHandler) CreateLinkRoute(w http.ResponseWriter, r *http.Request)
 		Domain: req.Domain, Subdomain: req.Subdomain, HosterDomain: req.HosterDomain,
 		CustomDomain: req.CustomDomain, TargetPort: req.TargetPort,
 	}, reqctx.IsAdmin(r))
+	if isGateFault(err) {
+		writeGateRefusal(w, err)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -337,7 +341,7 @@ func (h *GatewayHandler) CreateLinkRoute(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Could not count your routes", http.StatusInternalServerError)
 		return
 	}
-	if !stats.ownsDomain && services.DomainIsOurs(finalDomain, h.ourBaseDomains()) && services.AtOrOver(limit, int64(stats.ours)) {
+	if !stats.ownsDomain && services.DomainIsOurs(finalDomain, stats.bases) && services.AtOrOver(limit, int64(stats.ours)) {
 		http.Error(w, ourDomainsCapMessage(*limit), http.StatusForbidden)
 		return
 	}

@@ -29,6 +29,7 @@ type routeRepublishStore interface {
 	UpsertCoreLinkRoute(r store.CoreLinkRoute) error
 	GetSetting(key string) (string, error)
 	SetSetting(key, value string) error
+	RecordManagedRoutes(routes []store.ManagedRouteSeen) error
 }
 
 // routesAdoptedSetting records that adoption has run, cluster-wide. Without it
@@ -145,6 +146,7 @@ func (s *RouteRepublisher) RunOnce(ctx context.Context) {
 	if s.redis == nil || s.store == nil {
 		return
 	}
+	s.recordManaged(ctx)
 	rows, err := s.store.ListCoreLinkRoutes()
 	if err != nil {
 		// Reading it as "no routes" would be a silent no-op every minute, and
@@ -164,6 +166,25 @@ func (s *RouteRepublisher) RunOnce(ctx context.Context) {
 	}
 	if restored > 0 || corrected > 0 {
 		log.Printf("[routes] republished %d missing and corrected %d drifted route-only entries", restored, corrected)
+	}
+}
+
+// recordManaged notes the live routes of servers, which ManagedRouteHeld needs
+// once their key is withdrawn. It only ever adds: a route missing here may be
+// withdrawn, or Redis may have lost it.
+func (s *RouteRepublisher) recordManaged(ctx context.Context) {
+	routes, err := ReadRoutesFromRedis(ctx, s.redis)
+	if err != nil {
+		logErrf("route-republisher", "record managed routes: read: %v", err)
+	}
+	var seen []store.ManagedRouteSeen
+	for _, r := range routes {
+		if !r.CoreOwned && r.ServerUUID != "" {
+			seen = append(seen, store.ManagedRouteSeen{Domain: r.Domain, ServerUUID: r.ServerUUID, LinkToken: r.TunnelID})
+		}
+	}
+	if err := s.store.RecordManagedRoutes(seen); err != nil {
+		logErrf("route-republisher", "record managed routes: %v", err)
 	}
 }
 

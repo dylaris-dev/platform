@@ -130,14 +130,14 @@ func (f *fakeWarpStore) deletePeer(pk string) {
 	}
 }
 
-func (f *fakeWarpStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (string, string, error) {
-	var evicted string
+func (f *fakeWarpStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (string, string, string, error) {
+	var evicted, evictedRegion string
 	if len(f.byKey[keyID]) >= limit {
 		if onNewConn != "kill_old" {
-			return "", "", errLimitReached
+			return "", "", "", errLimitReached
 		}
 		old := f.byKey[keyID][0]
-		evicted = old.Pubkey
+		evicted, evictedRegion = old.Pubkey, old.Region
 		f.deletePeer(old.Pubkey)
 	}
 	wgIP := fixedIP
@@ -148,12 +148,12 @@ func (f *fakeWarpStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedI
 		}
 		ip, err := allocIP(taken)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		wgIP = ip
 	}
 	_, _ = f.InsertWarpPeer(store.WarpPeer{APIKeyID: keyID, Pubkey: pubkey, WGIP: wgIP, Region: region})
-	return wgIP, evicted, nil
+	return wgIP, evicted, evictedRegion, nil
 }
 
 // errLimitReached lets the fake return the same sentinel the real store does.

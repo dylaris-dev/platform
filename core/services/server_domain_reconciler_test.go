@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,9 @@ type fakeDNSProvider struct {
 	afterSet func()
 	sets     [][]dnsprov.Record
 	dels     [][]dnsprov.Record
+	// byName: the provider cannot delete by value, so DeleteRecords keeps a
+	// record whose name holds another one, as the dnsprov adapter does.
+	byName bool
 }
 
 func (p *fakeDNSProvider) ListZones(context.Context) ([]string, error) { return nil, nil }
@@ -137,7 +141,14 @@ func (p *fakeDNSProvider) SetRecords(_ context.Context, zone string, in []dnspro
 func (p *fakeDNSProvider) DeleteRecords(_ context.Context, zone string, in []dnsprov.Record) error {
 	p.calls = append(p.calls, "delete "+zone)
 	p.dels = append(p.dels, in)
+	var shared []dnsprov.Record
 	for _, d := range in {
+		if p.byName && slices.ContainsFunc(p.recs[zone], func(r dnsprov.Record) bool {
+			return r.Name == d.Name && r.Type == d.Type && r != d
+		}) {
+			shared = append(shared, d)
+			continue
+		}
 		kept := p.recs[zone][:0]
 		for _, r := range p.recs[zone] {
 			if r != d {
@@ -145,6 +156,9 @@ func (p *fakeDNSProvider) DeleteRecords(_ context.Context, zone string, in []dns
 			}
 		}
 		p.recs[zone] = kept
+	}
+	if len(shared) > 0 {
+		return &dnsprov.SharedNameError{Records: shared}
 	}
 	return nil
 }
@@ -810,5 +824,41 @@ func TestReconcileStoresClippedError(t *testing.T) {
 	r.RunOnce(context.Background())
 	if len(st.accErrors) != 1 || len(st.accErrors[0]) > dnsprov.MaxErrorLen+3 {
 		t.Fatalf("stored error of %d bytes, want at most %d", len(st.accErrors[0]), dnsprov.MaxErrorLen+3)
+	}
+}
+
+// Core's record stays, and stays in the ledger, while a hand-made one shares
+// its name at a provider that deletes by name; the account says so, the zone is
+// not backed off, and the record goes once the name is Core's alone.
+func TestReconcileKeepsASharedNameAndItsRow(t *testing.T) {
+	r, st, prov, _ := newTestReconciler(t)
+	prov.byName = true
+	st.domains = nil
+	mine := dnsprov.Record{Name: "play", Type: "A", Value: "203.0.113.10"}
+	solo := dnsprov.Record{Name: "solo", Type: "A", Value: "203.0.113.10"}
+	byHand := dnsprov.Record{Name: "play", Type: "A", Value: "198.51.100.5"}
+	prov.recs["example.com"] = []dnsprov.Record{mine, byHand, solo}
+	// A second zone of the account succeeding must not clear the message.
+	prov.recs["other.net"] = []dnsprov.Record{solo}
+	st.owned = []store.DNSOwnedRecord{
+		{ID: 1, AccountID: 3, Zone: "example.com", Name: "play", Type: "A", Value: "203.0.113.10"},
+		{ID: 2, AccountID: 3, Zone: "example.com", Name: "solo", Type: "A", Value: "203.0.113.10"},
+		{ID: 3, AccountID: 3, Zone: "other.net", Name: "solo", Type: "A", Value: "203.0.113.10"},
+	}
+	r.RunOnce(context.Background())
+	if !reflect.DeepEqual(prov.recs["example.com"], []dnsprov.Record{mine, byHand}) {
+		t.Fatalf("left %+v, want both play records", prov.recs["example.com"])
+	}
+	if len(st.owned) != 1 || st.owned[0].ID != 1 {
+		t.Fatalf("ledger = %+v, want the play row only", st.owned)
+	}
+	if msg := st.accounts[3].LastError; !strings.Contains(msg, "example.com") || !strings.Contains(msg, "A play") {
+		t.Fatalf("account error = %q, want it to name the record", msg)
+	}
+
+	prov.recs["example.com"] = []dnsprov.Record{mine}
+	r.RunOnce(context.Background()) // same instant: the zone was not backed off
+	if len(prov.recs["example.com"]) != 0 || len(st.owned) != 0 || st.accounts[3].LastError != "" {
+		t.Fatalf("left %+v, ledger %+v, error %q; want all gone", prov.recs["example.com"], st.owned, st.accounts[3].LastError)
 	}
 }

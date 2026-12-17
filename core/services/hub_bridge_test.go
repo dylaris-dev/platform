@@ -31,6 +31,9 @@ type hubBridgeFakeStore struct {
 	upsertErr  error
 	upsertCall int
 	voice      map[string]store.LinkRouteVoice
+	managed    map[string]store.ManagedRouteClaim
+	claimErr   error
+	editions   map[string]bool
 	// afterUpsert runs once the create path has written its row: the window an
 	// admin suspend can land in.
 	afterUpsert func(domain string)

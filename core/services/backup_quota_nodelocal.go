@@ -89,7 +89,7 @@ func BackupShareQuotaMode(st store.Store) *bool {
 
 func backupShareQuotaModeFrom(get func(string) (string, error)) *bool {
 	v, err := get("backup.share_quota_with_server")
-	if settingReadFailed(err) {
+	if SettingReadFailed(err) {
 		return nil
 	}
 	on := v == "true"

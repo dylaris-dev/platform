@@ -462,3 +462,101 @@ func TestARefusedInstallInAutoModeLeavesForwardingOn(t *testing.T) {
 		}
 	})
 }
+
+// The auto reconcile only runs on the local gateway: anywhere else nothing
+// would switch forwarding on again, so auto refuses like "on" there.
+func TestInstallInAutoModeIsRefusedWithoutTheReconcile(t *testing.T) {
+	for name, mode := range map[string]func() (bool, bool){
+		"managed gateway": func() (bool, bool) { return true, true },
+		"mode unknown":    func() (bool, bool) { return false, false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ps, _ := newProxyOnTest(t)
+			ps.mode = store.ProxyModeAuto
+			rec := httptest.NewRecorder()
+			_, off, refused := proxyProtocolInstallGate(rec, Deps{Store: ps, GatewayRemote: mode}, ps.server, "fabric", "1.21.4")
+			if off || !refused || rec.Code != http.StatusConflict {
+				t.Fatalf("off %v, refused %v, status %d; want a 409", off, refused, rec.Code)
+			}
+		})
+	}
+}
+
+// The old software's answer would switch forwarding on again within 20 s.
+func TestAutoSwitchOffDropsTheOldAnswer(t *testing.T) {
+	h, ps, rdb := newProxyOnTest(t)
+	ps.mode = store.ProxyModeAuto
+	rdb.Set(context.Background(), services.ServerProxyReadyKey("srv-uuid"), "1", 0)
+	if rec := setupWith(h, map[string]string{"type": "fabric", "version": "1.21.4"}, true); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if n, _ := rdb.Exists(context.Background(), services.ServerProxyReadyKey("srv-uuid")).Result(); n != 0 {
+		t.Fatal("the answer of the replaced software was kept")
+	}
+}
+
+// A command that never went out leaves the old software running, and it still
+// demands the header.
+func TestAutoSwitchOffIsUndoneWhenTheCommandCannotBeQueued(t *testing.T) {
+	fabric := map[string]string{"type": "fabric", "version": "1.21.4"}
+	for name, run := range map[string]func(*ServerHandler) *httptest.ResponseRecorder{
+		"setup":     func(h *ServerHandler) *httptest.ResponseRecorder { return setupWith(h, fabric, true) },
+		"reinstall": func(h *ServerHandler) *httptest.ResponseRecorder { return reinstall(h, fabric) },
+		"switch":    func(h *ServerHandler) *httptest.ResponseRecorder { return switchTo(h, "lobby") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, ps, rdb := newProxyOnTest(t)
+			ps.mode, ps.activeErr = store.ProxyModeAuto, nil
+			if name != "setup" { // the sub-server cap asks the node, which this fixture has none of
+				ps.server.Status = "stopped"
+				ps.installs = []models.SubServerInstall{{SubServerName: "main"}, {SubServerName: "lobby"}}
+			}
+			ctx := context.Background()
+			services.MarkProxyProtocolSubConfigured(ctx, rdb, "srv-uuid", "main")
+			rdb.Set(ctx, "dylaris:node:node-lib:cmds", "not-a-stream", 0)
+			if rec := run(h); rec.Code < 500 {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			if len(ps.ppWrites) != 2 || ps.ppWrites[0] || !ps.ppWrites[1] {
+				t.Fatalf("column writes %v, want [false true]", ps.ppWrites)
+			}
+			if ok, _ := services.ProxyProtocolSubConfigured(ctx, rdb, "srv-uuid", "main"); !ok {
+				t.Error("the running sub-server is no longer known to expect the header")
+			}
+		})
+	}
+}
+
+// Auto never refuses a switch: forwarding goes off with it, and the reconcile
+// turns it on again once the new sub-server shows it expects the header.
+func TestSwitchInAutoModeSwitchesForwardingOffInsteadOfRefusing(t *testing.T) {
+	h, ps, rdb := newProxyOnTest(t)
+	ps.mode, ps.activeErr = store.ProxyModeAuto, nil
+	ps.server.Status = "stopped"
+	ps.installs = []models.SubServerInstall{{SubServerName: "main"}, {SubServerName: "lobby"}}
+	ctx := context.Background()
+	rdb.Set(ctx, services.ServerProxyReadyKey("srv-uuid"), "1", 0)
+	if rec := switchTo(h, "lobby"); rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(ps.ppWrites) != 1 || ps.ppWrites[0] {
+		t.Fatalf("column writes %v, want [false]", ps.ppWrites)
+	}
+	if n, _ := rdb.Exists(ctx, services.ServerProxyReadyKey("srv-uuid")).Result(); n != 0 {
+		t.Fatal("the old sub-server's answer was kept")
+	}
+
+	h.d.GatewayRemote = func() (bool, bool) { return true, true }
+	ps.server.ProxyProtocol = true
+	if rec := switchTo(h, "lobby"); rec.Code != http.StatusConflict {
+		t.Fatalf("managed gateway: status %d, want 409", rec.Code)
+	}
+}
+
+// What a switch reads past the gate: no RCON, no voice, no extra ports.
+func (f *proxyDefaultStore) GetServerRconConfig(int) (bool, int, string, error) {
+	return false, 0, "", nil
+}
+func (f *proxyDefaultStore) GetVoicePort(int) (*store.VoicePort, error)      { return nil, nil }
+func (f *proxyDefaultStore) ListServerPorts(int) ([]store.ServerPort, error) { return nil, nil }
+func (f *proxyDefaultStore) SetServerRconNeedsRestart(int, bool) error       { return nil }

@@ -343,7 +343,7 @@ type voiceNameInfo struct {
 // activeNames (no query for none). A failed check read leaves the failing
 // stamps out: a view without them reads as healthy, as before.
 func (h *GatewayHandler) loadVoiceNameInfo(edges []services.GatewayEdgeInfo, activeNames []string) voiceNameInfo {
-	hosters, _, _ := h.loadGatewayDomainConfig()
+	hosters, _, _, _ := h.loadGatewayDomainConfig() // display only
 	ni := voiceNameInfo{reserved: voiceNameReserved(hosters, edges), edges: edges}
 	if len(activeNames) > 0 {
 		checks, err := h.d.Store.GetAddressDNSChecks(activeNames)
@@ -386,7 +386,10 @@ func (h *GatewayHandler) serverOwnDomains(ctx context.Context, srv *models.Serve
 		return nil, nil, nil, err
 	}
 	edges = services.GetEdgesFromRedis(ctx, h.d.Redis)
-	hosters, _, _ := h.loadGatewayDomainConfig()
+	hosters, _, _, err := h.loadGatewayDomainConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	reserved = voiceNameReserved(hosters, edges)
 	for _, rt := range routes {
 		if d := validate.NormHost(rt.Domain); services.RouteBelongsToServer(rt, srv.UUID) && !reservedName(d, reserved) {

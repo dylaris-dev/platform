@@ -310,6 +310,10 @@ type Store interface {
 	SetRouteEdition(serverID int, domain string, java, bedrock bool) error
 	DeleteRouteEdition(domain string) error
 	ListRouteEditions(serverID int) ([]RouteEdition, error)
+	// Which server holds a managed route (postgres_managed_route_claims.go).
+	RecordManagedRoutes(routes []ManagedRouteSeen) error
+	GetManagedRouteClaim(domain string) (*ManagedRouteClaim, error) // nil, nil when absent
+	DeleteManagedRouteClaim(domain string) error
 	// The same for route-only addresses, each with its own Floodgate key
 	// (postgres_link_route_editions.go).
 	SetLinkRouteEdition(domain string, java, bedrock bool, key []byte) error

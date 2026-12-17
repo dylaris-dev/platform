@@ -39,6 +39,10 @@ type kindDef struct {
 	build func(v map[string]string) any
 }
 
+// deletesByName lists the packages whose DeleteRecords ignores the record's
+// value (checked against their source), see adapter.DeleteRecords.
+var deletesByName = map[string]bool{"porkbun": true, "godaddy": true, "ionos": true, "netcup": true}
+
 func secret(key, label string) CredentialField {
 	return CredentialField{Key: key, Label: label, Secret: true}
 }
@@ -52,7 +56,7 @@ var kindDefs = []kindDef{
 		func(v map[string]string) any { return &desec.Provider{Token: v["token"]} }},
 	{Kind{"porkbun", "Porkbun", []CredentialField{secret("api_key", "API key"), secret("api_secret_key", "Secret API key")}, true},
 		func(v map[string]string) any {
-			return &porkbun.Provider{APIKey: v["api_key"], APISecretKey: v["api_secret_key"]}
+			return porkbunProvider{&porkbun.Provider{APIKey: v["api_key"], APISecretKey: v["api_secret_key"]}}
 		}},
 	// inwx v0.3.1 has no ListZones, despite the earlier research notes.
 	{Kind{"inwx", "INWX", []CredentialField{
@@ -136,7 +140,12 @@ func New(kind string, creds map[string]string) (Provider, error) {
 		if len(missing) > 0 {
 			return nil, fmt.Errorf("%s is missing: %s", d.Label, strings.Join(missing, ", "))
 		}
-		return newAdapter(d.build(v))
+		a, err := newAdapter(d.build(v))
+		if err != nil {
+			return nil, err
+		}
+		a.byName = deletesByName[kind]
+		return a, nil
 	}
 	return nil, fmt.Errorf("unknown DNS provider %q", kind)
 }

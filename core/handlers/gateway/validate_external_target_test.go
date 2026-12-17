@@ -152,6 +152,9 @@ func TestAdminTogglePublicTargets(t *testing.T) {
 	get := func() bool {
 		rec := httptest.NewRecorder()
 		gh.GetPublicTargets(rec, extReq("GET", "/", "admin", true, vars, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("read = %d %s, want 200: the panel shows no switch without a value", rec.Code, rec.Body.String())
+		}
 		var out map[string]interface{}
 		json.Unmarshal(rec.Body.Bytes(), &out)
 		return out["enabled"] == true
@@ -180,6 +183,13 @@ func TestAdminTogglePublicTargets(t *testing.T) {
 	if len(extAudit) != 2 || extAudit[0] != "gateway_public_targets_changed" {
 		t.Fatalf("audit rows = %v, want two gateway_public_targets_changed", extAudit)
 	}
+	f.st.settingsErr = errors.New("db down")
+	rec := httptest.NewRecorder()
+	gh.GetPublicTargets(rec, extReq("GET", "/", "admin", true, vars, nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unreadable setting = %d, want 500", rec.Code)
+	}
+	f.st.settingsErr = nil
 	if rec := put(map[string]string{}, vars); rec.Code != 400 {
 		t.Fatalf("missing enabled = %d, want 400", rec.Code)
 	}

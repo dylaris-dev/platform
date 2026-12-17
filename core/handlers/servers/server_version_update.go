@@ -519,7 +519,8 @@ func (h *ServerModsHandler) VersionUpdate(w http.ResponseWriter, r *http.Request
 	}
 
 	// Past every refusal, as in reinstall.
-	if proxyOff && !applyInstallProxyOff(w, h.d, srv) {
+	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	if !ok {
 		return
 	}
 	// Recorded before anything is written, as in reinstall.
@@ -565,6 +566,7 @@ func (h *ServerModsHandler) VersionUpdate(w http.ResponseWriter, r *http.Request
 	// availability check reads as "current". build_number gets the loader build,
 	// matching the column name and what an orphan import writes into it.
 	if err := h.d.Store.UpdateServerSetup(serverID, javaImage, "", srv.ActiveSubServer, srv.ExtraJvmFlags, loader, req.Minecraft, req.InstallerVersion); err != nil {
+		restoreProxy()
 		httpx.SendJSONError(w, "Failed to update the server record", http.StatusInternalServerError)
 		return
 	}
@@ -628,6 +630,7 @@ func (h *ServerModsHandler) VersionUpdate(w http.ResponseWriter, r *http.Request
 		_ = h.d.Store.UpdateServerSetup(serverID, srv.GameImage, srv.StartCommand, srv.ActiveSubServer, srv.ExtraJvmFlags, srv.InstallerType, srv.MinecraftVersion, srv.BuildNumber)
 		services.RestoreVersionUpdateRows(h.d.Store, serverID, undo)
 		h.d.Store.UpdateServerStatus(serverID, srv.Status)
+		restoreProxy()
 		if h.d.Redis != nil {
 			h.d.Redis.Del(context.Background(), services.VersionUpdateUndoKey(srv.UUID))
 			if proxyKeep {

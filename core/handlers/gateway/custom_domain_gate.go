@@ -128,6 +128,12 @@ func gateFault(msg string) error {
 	return &gateError{status: http.StatusInternalServerError, msg: msg}
 }
 
+// isGateFault reports a gateFault, for callers whose refusals are not a 403.
+func isGateFault(err error) bool {
+	var ge *gateError
+	return errors.As(err, &ge) && ge.status >= http.StatusInternalServerError
+}
+
 // writeGateRefusal answers a customDomainGate error.
 func writeGateRefusal(w http.ResponseWriter, err error) {
 	var ge *gateError
@@ -289,7 +295,7 @@ func (h *GatewayHandler) armCustomDomainClaim(r *http.Request, userID, domain st
 		}
 		claim.TXTToken = token
 	}
-	hosters, _, cname := h.loadGatewayDomainConfig()
+	hosters, _, cname, _ := h.loadGatewayDomainConfig()
 	bases := make([]string, 0, len(hosters))
 	for _, hd := range hosters {
 		bases = append(bases, hd.Domain)

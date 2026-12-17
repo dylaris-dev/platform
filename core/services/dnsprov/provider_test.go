@@ -25,12 +25,12 @@ func TestToLibdnsSRV(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
-	back, _ := fromLibdns([]libdns.Record{got})
+	back, _ := fromLibdns("example.com", []libdns.Record{got})
 	if len(back) != 1 || back[0] != in {
 		t.Fatalf("round trip = %#v, want %#v", back, in)
 	}
 	// Providers hand SRVs back as plain RR; that path must round-trip too.
-	back, _ = fromLibdns([]libdns.Record{got.RR()})
+	back, _ = fromLibdns("example.com", []libdns.Record{got.RR()})
 	if len(back) != 1 || back[0] != in {
 		t.Fatalf("RR round trip = %#v, want %#v", back, in)
 	}
@@ -59,7 +59,7 @@ func TestFromLibdnsDropsForeignTypes(t *testing.T) {
 		libdns.SRV{Service: "sip", Transport: "udp", Name: "x", Target: "a.example.com.", Port: 1},
 		libdns.Address{Name: "play", IP: netip.MustParseAddr("203.0.113.7")},
 	}
-	got, err := fromLibdns(in)
+	got, err := fromLibdns("example.com", in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestFromLibdnsReportsCNAMEByName(t *testing.T) {
 		libdns.CNAME{Name: "play", Target: "elsewhere.example.net."},
 		libdns.RR{Name: "_minecraft._tcp.mc", Type: "CNAME", Data: "x.example.net."},
 	}
-	got, err := fromLibdns(in)
+	got, err := fromLibdns("example.com", in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,14 +215,14 @@ func TestApexName(t *testing.T) {
 
 func TestFromLibdnsErrorsOnUnparseableOwnedTypes(t *testing.T) {
 	bad := []libdns.Record{libdns.RR{Name: "play", Type: "A", Data: "not-an-ip"}}
-	if _, err := fromLibdns(bad); err == nil {
+	if _, err := fromLibdns("example.com", bad); err == nil {
 		t.Fatal("unparseable A must error")
 	}
 	bad = []libdns.Record{libdns.RR{Name: "_minecraft._tcp.play", Type: "SRV", Data: "garbage"}}
-	if _, err := fromLibdns(bad); err == nil {
+	if _, err := fromLibdns("example.com", bad); err == nil {
 		t.Fatal("unparseable minecraft SRV must error")
 	}
-	if got, err := fromLibdns([]libdns.Record{libdns.RR{Name: "x", Type: "WEIRD", Data: "?"}}); err != nil || len(got) != 0 {
+	if got, err := fromLibdns("example.com", []libdns.Record{libdns.RR{Name: "x", Type: "WEIRD", Data: "?"}}); err != nil || len(got) != 0 {
 		t.Fatalf("unknown type must be skipped: %v %v", got, err)
 	}
 }

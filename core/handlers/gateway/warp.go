@@ -1400,9 +1400,27 @@ func (h *WarpHandler) UpsertLeader(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "leaderId, region and endpoint are required", http.StatusBadRequest)
 		return
 	}
+	// Only on a real flip: a resync resets the tunnels the leader holds.
+	toggled := false
+	leaders, err := h.d.Store.ListWarpLeaders()
+	if err != nil {
+		httpx.SendJSONError(w, "Failed to read the leaders. Try again.", http.StatusInternalServerError)
+		return
+	}
+	for _, l := range leaders {
+		if l.LeaderID == req.LeaderID {
+			toggled = l.Enabled != req.Enabled
+		}
+	}
 	if err := h.d.Store.UpsertWarpLeader(req.LeaderID, req.Region, req.Endpoint, req.Enabled); err != nil {
 		httpx.SendJSONError(w, "Failed to save leader (does the region exist?)", http.StatusInternalServerError)
 		return
+	}
+	if toggled && h.svc != nil {
+		// The process never learns of the switch and keeps the peers it has.
+		if err := h.svc.RequestResync(r.Context(), req.LeaderID); err != nil {
+			log.Printf("warp: leader %s saved, but its resync was not requested: %v", req.LeaderID, err)
+		}
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
 }

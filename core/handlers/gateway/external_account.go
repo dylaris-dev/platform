@@ -147,6 +147,10 @@ func (h *ExternalGatewayHandler) CheckDomain(w http.ResponseWriter, r *http.Requ
 	}{Domain: in}
 	// isAdmin=false: the blocked prefixes apply to a key, whoever owns it.
 	final, isCustom, err := h.gw.resolveRouteDomain(&req, false)
+	if isGateFault(err) {
+		writeExternalError(w, http.StatusInternalServerError, "Internal error. Try again later.", "internal")
+		return
+	}
 	if err != nil {
 		answer(in, false, domainRefusalReason(err))
 		return
@@ -193,9 +197,20 @@ func (h *ExternalGatewayHandler) CheckDomain(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	val, err := d.Redis.Get(h.gw.ctx(), "route:"+final).Result()
-	if errors.Is(err, redis.Nil) { // no route: free
-		free()
-		return
+	if errors.Is(err, redis.Nil) { // no live route
+		// A server's route has no key while its link is withdrawn.
+		held := false
+		if stored == nil {
+			held, err = services.ManagedRouteHeld(h.gw.ctx(), d.Store, d.Redis, final)
+		}
+		switch {
+		case held:
+			answer(final, false, "taken")
+			return
+		case err == nil || errors.Is(err, redis.Nil):
+			free()
+			return
+		}
 	}
 	if err != nil {
 		log.Printf("external check-domain %s: %v", owner, err)

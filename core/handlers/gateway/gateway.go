@@ -310,6 +310,10 @@ func (h *GatewayHandler) CheckDomainAvailability(w http.ResponseWriter, r *http.
 		return
 	}
 	finalDomain, _, err := h.resolveRouteDomain(&req, reqctx.IsAdmin(r))
+	if isGateFault(err) {
+		writeGateRefusal(w, err)
+		return
+	}
 	if err != nil {
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"available": false,
@@ -318,9 +322,18 @@ func (h *GatewayHandler) CheckDomainAvailability(w http.ResponseWriter, r *http.
 		return
 	}
 
-	exists, _ := h.d.Redis.Exists(h.ctx(), "route:"+finalDomain).Result()
+	exists, err := h.d.Redis.Exists(h.ctx(), "route:"+finalDomain).Result()
+	held := exists > 0
+	if err == nil && !held {
+		held, err = services.ManagedRouteHeld(h.ctx(), h.d.Store, h.d.Redis, finalDomain)
+	}
+	if err != nil {
+		log.Printf("check-domain %s: %v", finalDomain, err)
+		httpx.SendJSONError(w, "Could not check the address. Try again.", http.StatusInternalServerError)
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"available": exists == 0,
+		"available": !held,
 		"domain":    finalDomain,
 	})
 }
@@ -589,6 +602,10 @@ func (h *GatewayHandler) CreateServerRoute(w http.ResponseWriter, r *http.Reques
 		gate.WriteGatewayError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if isGateFault(err) {
+		writeGateRefusal(w, err)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -718,7 +735,7 @@ func (h *GatewayHandler) CreateServerRoute(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "Could not count your routes", http.StatusInternalServerError)
 			return
 		}
-		if services.DomainIsOurs(finalDomain, h.ourBaseDomains()) && services.AtOrOver(limit, int64(stats.ours)) {
+		if services.DomainIsOurs(finalDomain, stats.bases) && services.AtOrOver(limit, int64(stats.ours)) {
 			http.Error(w, ourDomainsCapMessage(*limit), http.StatusForbidden)
 			return
 		}
@@ -802,7 +819,13 @@ func (h *GatewayHandler) resolveRouteDomain(req *struct {
 	CustomDomain string `json:"customDomain"`
 	TargetPort   int    `json:"targetPort"`
 }, isAdmin bool) (string, bool, error) {
-	hosters, customEnabled, _ := h.loadGatewayDomainConfig()
+	hosters, customEnabled, _, err := h.loadGatewayDomainConfig()
+	if err != nil {
+		// An empty list read off a failure is the "no address policy" install
+		// below, which hands a tenant any name without a proof.
+		log.Printf("gateway: read the domain policy: %v", err)
+		return "", false, gateFault("Could not check the address rules. Try again.")
+	}
 	blocked := h.loadBlockedRoutePrefixes()
 	if isAdmin {
 		blocked = nil
@@ -932,15 +955,24 @@ func resolveBroughtDomain(dom string, hosters []services.HosterDomain, customEna
 // loadGatewayDomainConfig reads the hoster-domain list + custom flag straight
 // from the settings store. Mirrors SettingsHandler.LoadGatewayDomainConfig
 // but inlined here so GatewayHandler doesn't need a SettingsHandler reference.
-func (h *GatewayHandler) loadGatewayDomainConfig() ([]services.HosterDomain, bool, string) {
-	raw, _ := h.d.Store.GetSetting("gateway_hoster_domains")
+// The error is a failed read, never a setting nobody saved.
+func (h *GatewayHandler) loadGatewayDomainConfig() ([]services.HosterDomain, bool, string, error) {
+	var failed error
+	get := func(key string) string {
+		v, err := h.d.Store.GetSetting(key)
+		if failed == nil && services.SettingReadFailed(err) {
+			failed = fmt.Errorf("read %s: %w", key, err)
+		}
+		return v
+	}
+	raw := get("gateway_hoster_domains")
 	var hosters []services.HosterDomain
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &hosters)
 	}
-	enabled, _ := h.d.Store.GetSetting("gateway_custom_domains_enabled")
-	cname, _ := h.d.Store.GetSetting("gateway_cname_target")
-	return hosters, enabled == "true", cname
+	enabled := get("gateway_custom_domains_enabled")
+	cname := get("gateway_cname_target")
+	return hosters, enabled == "true", cname, failed
 }
 
 // loadBlockedRoutePrefixes returns the reserved leftmost-label set as a lookup

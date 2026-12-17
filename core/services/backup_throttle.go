@@ -93,8 +93,8 @@ func LoadNodeBackupThrottle(st store.Store, nodeID int) NodeBackupThrottle {
 	return t
 }
 
-// settingReadFailed is a read error that is not "never saved".
-func settingReadFailed(err error) bool {
+// SettingReadFailed is a read error that is not "never saved".
+func SettingReadFailed(err error) bool {
 	return err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull)
 }
 
@@ -103,7 +103,7 @@ func settingReadFailed(err error) bool {
 func loadNodeBackupThrottle(get func(string) (string, error), nodeID int) (NodeBackupThrottle, error) {
 	var t NodeBackupThrottle
 	raw, err := get(NodeBackupThrottleSetting(nodeID))
-	if settingReadFailed(err) {
+	if SettingReadFailed(err) {
 		return NodeBackupThrottle{}, err
 	}
 	if raw != "" && json.Unmarshal([]byte(raw), &t) != nil {
@@ -138,7 +138,7 @@ func backupThrottleGlobals(get func(string) (string, error)) (headroomPct int64,
 	raw, cerr := get(SettingBackupThrottleSaveOffMax)
 	saveOffMaxMin = ParseLimitSetting(raw, LimitPtr(DefaultBackupThrottleSaveOffMax))
 	for _, e := range []error{herr, cerr} {
-		if settingReadFailed(e) {
+		if SettingReadFailed(e) {
 			return headroomPct, saveOffMaxMin, e
 		}
 	}

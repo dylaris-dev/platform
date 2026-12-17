@@ -127,7 +127,7 @@ func PublishBeamIssuers(ctx context.Context, st store.Store, rdb *redis.Client, 
 		sort.Strings(kits)
 		raw, err := st.GetSetting("beam.tenant_max_conns")
 		// Nothing writes this key by default: a never-saved row means the default.
-		if settingReadFailed(err) {
+		if SettingReadFailed(err) {
 			return fmt.Errorf("setting %s: %w", BeamTenantMaxConnsKey, err)
 		}
 		maxConns = ParseLimitSetting(strings.TrimSpace(raw), DefaultBeamTenantMaxConns)

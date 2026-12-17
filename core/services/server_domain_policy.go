@@ -255,6 +255,10 @@ func DeleteDNSAccountRecords(ctx context.Context, st store.Store, clusterSecret 
 		}
 		if err := prov.DeleteRecords(ctx, zone, del); err != nil {
 			log.Printf("dns account %d: delete in zone %s: %s", acc.ID, zone, dnsprov.Scrub(err, creds))
+			var shared *dnsprov.SharedNameError
+			if errors.As(err, &shared) {
+				rows = keptRows(rows, shared)
+			}
 			keep(rows)
 		}
 	}

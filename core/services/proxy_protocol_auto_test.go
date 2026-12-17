@@ -12,20 +12,21 @@ import (
 
 func TestProxyAutoWant(t *testing.T) {
 	for _, c := range []struct {
-		name            string
-		ready           string
-		platformOn      bool
-		routes, withCap int
-		want, ok        bool
+		name                       string
+		ready                      string
+		platformOn                 bool
+		routes, withCap, cannotCap int
+		want, ok                   bool
 	}{
-		{"not reported: change nothing", "", true, 1, 1, false, false},
-		{"expects the header, capable link: forward", "1", true, 1, 1, true, true},
-		{"does not expect it: stop", "0", true, 1, 1, false, true},
-		{"expects it, but a link cannot write it: do not", "1", true, 2, 1, false, true},
-		{"expects it, no route at all: do not", "1", true, 0, 0, false, true},
-		{"expects it, platform switch off: do not", "1", false, 1, 1, false, true},
+		{"not reported: change nothing", "", true, 1, 1, 0, false, false},
+		{"expects the header, capable link: forward", "1", true, 1, 1, 0, true, true},
+		{"does not expect it: stop", "0", true, 1, 1, 0, false, true},
+		{"expects it, but a link cannot write it: do not", "1", true, 2, 1, 1, false, true},
+		{"expects it, a link is not heard from: change nothing", "1", true, 2, 1, 0, false, false},
+		{"expects it, no route seen: change nothing", "1", true, 0, 0, 0, false, false},
+		{"expects it, platform switch off: do not", "1", false, 1, 1, 0, false, true},
 	} {
-		want, ok := proxyAutoWant(c.ready, c.platformOn, c.routes, c.withCap)
+		want, ok := proxyAutoWant(c.ready, c.platformOn, c.routes, c.withCap, c.cannotCap)
 		if want != c.want || ok != c.ok {
 			t.Errorf("%s: = %v, %v; want %v, %v", c.name, want, ok, c.want, c.ok)
 		}
@@ -95,5 +96,58 @@ func TestReconcileProxyAutoFollowsTheServer(t *testing.T) {
 	}
 	if mr.Exists(ServerProxyProtocolKey("srv-b")) {
 		t.Fatal("node key for srv-b left behind")
+	}
+}
+
+// online_link:<token> lives 15 s and route:<domain> is republished after a
+// Redis loss. Neither being gone for a tick says the link cannot write the
+// header, and switching off refuses every join to a server that demands it.
+func TestReconcileProxyAutoKeepsForwardingOnAnUncertainRead(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	mr.SAdd("sys:index:routes", "a.eu.example")
+	mr.Set("route:a.eu.example", `{"tunnel_id":"link-silent","server_uuid":"srv-a"}`)
+	mr.Set(ServerProxyReadyKey("srv-a"), "1") // its link's presence key expired
+	mr.Set(ServerProxyReadyKey("srv-b"), "1") // its route is not back yet
+	st := &proxyAutoFake{applied: map[int]bool{}, servers: []store.ProxyAutoServer{
+		{ID: 1, UUID: "srv-a", Active: true}, {ID: 2, UUID: "srv-b", Active: true},
+	}}
+	ReconcileProxyAuto(context.Background(), st, rdb, &proxyHubFake{sent: map[string]bool{}}, true)
+	if len(st.applied) != 0 {
+		t.Fatalf("applied %v, want nothing changed", st.applied)
+	}
+}
+
+// What the node reported before an install or a stop is about software that is
+// no longer running: it must not switch forwarding back on for the next one.
+func TestReconcileProxyAutoForgetsTheAnswerOfStoppedSoftware(t *testing.T) {
+	for _, status := range []string{"installing", "stopping"} {
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		mr.SAdd("sys:index:routes", "a.eu.example")
+		mr.Set("route:a.eu.example", `{"tunnel_id":"link-ok","server_uuid":"srv-a"}`)
+		mr.Set("online_link:link-ok", `{"caps":["client-addr"]}`)
+		mr.Set(ServerProxyReadyKey("srv-a"), "1")
+		st := &proxyAutoFake{applied: map[int]bool{}, servers: []store.ProxyAutoServer{{ID: 1, UUID: "srv-a", Status: status}}}
+		ReconcileProxyAuto(context.Background(), st, rdb, &proxyHubFake{sent: map[string]bool{}}, true)
+		if len(st.applied) != 0 || mr.Exists(ServerProxyReadyKey("srv-a")) {
+			t.Errorf("%s: applied %v, answer kept %v; want neither", status, st.applied, mr.Exists(ServerProxyReadyKey("srv-a")))
+		}
+	}
+}
+
+// The sub-server that answered is one that expects the header.
+func TestReconcileProxyAutoVouchesForTheRunningSubServer(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	ctx := context.Background()
+	mr.SAdd("sys:index:routes", "a.eu.example")
+	mr.Set("route:a.eu.example", `{"tunnel_id":"link-ok","server_uuid":"srv-a"}`)
+	mr.Set("online_link:link-ok", `{"caps":["client-addr"]}`)
+	mr.Set(ServerProxyReadyKey("srv-a"), "1")
+	st := &proxyAutoFake{applied: map[int]bool{}, servers: []store.ProxyAutoServer{{ID: 1, UUID: "srv-a", Status: "online", ActiveSub: "lobby"}}}
+	ReconcileProxyAuto(ctx, st, rdb, &proxyHubFake{sent: map[string]bool{}}, true)
+	if ok, err := ProxyProtocolSubConfigured(ctx, rdb, "srv-a", "lobby"); err != nil || !ok || !st.applied[1] {
+		t.Fatalf("vouched %v (%v), applied %v; want both", ok, err, st.applied)
 	}
 }

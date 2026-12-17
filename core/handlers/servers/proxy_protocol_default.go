@@ -2,6 +2,7 @@ package servers
 
 import (
 	"context"
+	"log"
 	"net/http"
 
 	"dylaris-core/handlers/httpx"
@@ -21,7 +22,7 @@ const proxyProtocolDefaultSince = "2026.10.21.2"
 // anything else is refused with 409 and nothing is written. Answers all false
 // while the switch is off.
 //
-// In auto mode nothing is refused: switchOff asks the caller to switch
+// In auto mode on the local gateway nothing is refused: switchOff asks the caller to switch
 // forwarding off before an install that cannot be set up for it, and the auto
 // reconcile turns it on again once the new software's status ping shows it
 // expects the header. The gate only decides: the caller switches it off with
@@ -35,24 +36,61 @@ func proxyProtocolInstallGate(w http.ResponseWriter, st Deps, srv *models.Server
 	if services.ProxyProtocolDefaultSoftware(installerType, version) {
 		return true, false, false
 	}
-	if st.Store != nil {
-		if mode, err := st.Store.GetServerProxyMode(srv.ID); err == nil && mode == store.ProxyModeAuto {
-			return false, true, false
-		}
+	if proxyAutoReconciled(st, srv) {
+		return false, true, false
 	}
 	refuseInstallWhileProxyOn(w)
 	return false, false, true
 }
 
-// applyInstallProxyOff carries out the gate's switchOff. False means it could
-// not, and the install was refused with the gate's 409.
-func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server) bool {
-	if err := services.ApplyServerProxyProtocol(context.Background(), st.Store, st.Redis, st.Gateway, srv.ID, srv.UUID, false); err != nil {
-		refuseInstallWhileProxyOn(w)
+// proxyAutoReconciled reports whether the auto reconcile would switch srv's
+// forwarding back on by itself. It idles unless the gateway is known to be
+// local, while the mode column says auto by default everywhere.
+func proxyAutoReconciled(st Deps, srv *models.Server) bool {
+	if st.Store == nil || services.LocalGatewayErr(st.GatewayRemote) != nil {
 		return false
 	}
+	mode, err := st.Store.GetServerProxyMode(srv.ID)
+	return err == nil && mode == store.ProxyModeAuto
+}
+
+// applyInstallProxyOff carries out the gate's switchOff (a no-op while off is
+// false). ok=false means it could not, and the install was refused with the
+// gate's 409. restore puts forwarding back for a command that never went out:
+// the software still running goes on demanding the header.
+func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server, off bool) (restore func(), ok bool) {
+	if !off {
+		return func() {}, true
+	}
+	ctx := context.Background()
+	// The node's answer goes first: while it stands, the reconcile would take
+	// it for the new software's and switch forwarding on again.
+	err := st.Redis.Del(ctx, services.ServerProxyReadyKey(srv.UUID)).Err()
+	var subs []string
+	if err == nil {
+		subs, err = st.Redis.SMembers(ctx, services.ProxyProtocolSubsKey(srv.UUID)).Result()
+	}
+	if err == nil {
+		err = services.ApplyServerProxyProtocol(ctx, st.Store, st.Redis, st.Gateway, srv.ID, srv.UUID, false)
+	}
+	if err != nil {
+		log.Printf("proxy-protocol auto: server %d: could not switch off: %v", srv.ID, err)
+		refuseInstallWhileProxyOn(w)
+		return nil, false
+	}
 	srv.ProxyProtocol = false
-	return true
+	return func() {
+		if err := services.ApplyServerProxyProtocol(ctx, st.Store, st.Redis, st.Gateway, srv.ID, srv.UUID, true); err != nil {
+			log.Printf("proxy-protocol auto: server %d: could not switch back on: %v", srv.ID, err)
+			return
+		}
+		srv.ProxyProtocol = true
+		for _, sub := range subs {
+			if err := services.MarkProxyProtocolSubConfigured(ctx, st.Redis, srv.UUID, sub); err != nil {
+				log.Printf("proxy-protocol auto: server %d: recording %s: %v", srv.ID, sub, err)
+			}
+		}
+	}, true
 }
 
 func refuseInstallWhileProxyOn(w http.ResponseWriter) {

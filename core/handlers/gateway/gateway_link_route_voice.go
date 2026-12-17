@@ -248,7 +248,12 @@ func (h *GatewayHandler) SetLinkRouteVoice(w http.ResponseWriter, r *http.Reques
 	var edges []services.GatewayEdgeInfo
 	if req.PublicHost != nil {
 		if name = validate.NormHost(*req.PublicHost); name != "" {
-			hosters, _, _ := h.loadGatewayDomainConfig()
+			hosters, _, _, err := h.loadGatewayDomainConfig()
+			if err != nil {
+				log.Printf("voice: route %s: read the domain policy: %v", domain, err)
+				httpx.SendJSONError(w, "Could not check the voice name. Try again.", http.StatusInternalServerError)
+				return
+			}
 			edges = services.GetEdgesFromRedis(ctx, h.d.Redis)
 			reserved := voiceNameReserved(hosters, edges)
 			own := []string{domain}

@@ -25,6 +25,7 @@ type GatewayBandwidthConsumerService struct {
 	coreID        string
 	leader        leader.Election
 	gatewayRemote func() (remote, known bool)
+	started       time.Time
 
 	mu      sync.Mutex
 	latest  map[string]seenStat // keyed by component ID
@@ -54,9 +55,10 @@ type CounterBatch struct {
 	Counters  map[string]int64
 }
 
-// seenStat pairs a component's latest sample with the Core receive time, so
-// persistOnce can prune a component that stopped publishing without relying
-// on the publisher's own clock (skew-immune).
+// seenStat pairs a component's latest sample with when Redis took it, on this
+// Core's clock, so persistOnce can prune a component that stopped publishing
+// without relying on the publisher's own clock (skew-immune). Not the time it
+// was read: a fresh group replays minutes of backlog.
 type seenStat struct {
 	gs   protocol.GatewayStats
 	seen time.Time
@@ -77,6 +79,7 @@ func NewGatewayBandwidthConsumerService(s store.Store, r *redis.Client, coreID s
 		store:   s,
 		redis:   r,
 		coreID:  coreID,
+		started: time.Now(),
 		latest:  make(map[string]seenStat),
 		pending: make(map[string]*CounterBatch),
 		streams: make(map[string]bool),
@@ -324,7 +327,21 @@ func (s *GatewayBandwidthConsumerService) consume(ctx context.Context, streamKey
 	if strings.HasPrefix(streamKey, "dylaris:link:") {
 		linkID = strings.TrimSuffix(strings.TrimPrefix(streamKey, "dylaris:link:"), ":stats")
 	}
-	s.redis.XGroupCreateMkStream(ctx, streamKey, group, "0")
+	var offset time.Duration // Redis clock minus ours; stream ids carry the former
+	if rt, err := s.redis.Time(ctx).Result(); err == nil {
+		offset = time.Until(rt)
+	}
+	// A group this call makes starts at the oldest entry, which the Core before
+	// us (a redeploy has a new id) already counted. Only what came in since we
+	// started is ours. A group that was there resumes where it stopped.
+	var countFrom time.Time
+	lastID := "0"
+	openGroup := func() {
+		if s.redis.XGroupCreateMkStream(ctx, streamKey, group, lastID).Err() == nil && lastID == "0" {
+			countFrom = s.started
+		}
+	}
+	openGroup()
 	log.Printf("Gateway bandwidth consumer started for %s", streamKey)
 	for {
 		if ctx.Err() != nil {
@@ -358,7 +375,7 @@ func (s *GatewayBandwidthConsumerService) consume(ctx context.Context, streamKey
 			}
 			// Self-heal a vanished group on a stream that still exists.
 			// Idempotent: BUSYGROUP when the group still exists.
-			s.redis.XGroupCreateMkStream(ctx, streamKey, group, "0")
+			openGroup()
 			time.Sleep(5 * time.Second)
 			continue
 		}
@@ -366,6 +383,7 @@ func (s *GatewayBandwidthConsumerService) consume(ctx context.Context, streamKey
 			var ackIDs []string
 			for _, msg := range st.Messages {
 				ackIDs = append(ackIDs, msg.ID)
+				lastID = msg.ID
 				data, ok := msg.Values["data"].(string)
 				if !ok {
 					continue
@@ -377,10 +395,16 @@ func (s *GatewayBandwidthConsumerService) consume(ctx context.Context, streamKey
 				if linkID != "" {
 					gs.Component, gs.ID = "link", linkID
 				}
+				at := time.Now()
+				if t, ok := streamIDTime(msg.ID); ok {
+					at = t.Add(-offset)
+				}
 				s.mu.Lock()
 				key := gs.Component + ":" + gs.ID
-				s.latest[key] = seenStat{gs: gs, seen: time.Now()}
-				s.addCounters(key, gs)
+				s.latest[key] = seenStat{gs: gs, seen: at}
+				if !at.Before(countFrom) {
+					s.addCounters(key, gs)
+				}
 				s.mu.Unlock()
 			}
 			if len(ackIDs) > 0 {

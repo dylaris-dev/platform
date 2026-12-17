@@ -202,6 +202,18 @@ func ownsRecord(o store.DNSOwnedRecord, rec dnsprov.Record) bool {
 	return keyOf(o.Name, o.Type) == providerKey(rec) && sameValue(rec.Type, o.Value, o.Port, rec.Value, rec.Port)
 }
 
+// keptRows are the ledger rows of the records a provider could not delete on
+// their own.
+func keptRows(rows []store.DNSOwnedRecord, e *dnsprov.SharedNameError) []store.DNSOwnedRecord {
+	var out []store.DNSOwnedRecord
+	for _, o := range rows {
+		if len(ownedAt(e.Records, o)) > 0 {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func ownedByAny(rows []store.DNSOwnedRecord, rec dnsprov.Record) bool {
 	for _, o := range rows {
 		if ownsRecord(o, rec) {
@@ -561,7 +573,21 @@ func (r *ServerDomainReconciler) syncZone(ctx context.Context, ref dnsZoneRef,
 		r.settleKey(p.row, rowsAt[p.k])
 	}
 	if len(toDelete) > 0 {
-		if err := prov.DeleteRecords(ctx, zone, toDelete); err != nil {
+		err := prov.DeleteRecords(ctx, zone, toDelete)
+		var shared *dnsprov.SharedNameError
+		if errors.As(err, &shared) {
+			// The kept records stay Core's, so they go once their name is free.
+			for _, o := range keptRows(owned, shared) {
+				dropAfter = slices.DeleteFunc(dropAfter, func(id int) bool { return id == o.ID })
+			}
+			r.dropRows(dropAfter)
+			// No delay, the provider works; the entry only keeps another zone's
+			// success from clearing the message.
+			r.backoff[ref] = dnsBackoff{}
+			r.setError(acc, dnsprov.Clip(zone+": "+shared.Error()))
+			return blocked
+		}
+		if err != nil {
 			r.fail(acc, ref, dnsprov.Scrub(err, creds), now)
 			return blocked
 		}
@@ -652,6 +678,10 @@ func (r *ServerDomainReconciler) fail(acc *store.DNSAccount, ref dnsZoneRef, msg
 	r.backoff[ref] = b
 	msg = dnsprov.Clip(ref.zone + ": " + msg)
 	log.Printf("dns reconciler: account %d (%s): %s; retrying the zone in %v", acc.ID, acc.Provider, msg, b.delay)
+	r.setError(acc, msg)
+}
+
+func (r *ServerDomainReconciler) setError(acc *store.DNSAccount, msg string) {
 	if err := r.store.SetDNSAccountError(acc.ID, msg); err != nil {
 		log.Printf("dns reconciler: record error of account %d: %v", acc.ID, err)
 	}

@@ -106,7 +106,7 @@ func (h *GatewayHandler) bedrockOwnDomainCheck(ctx context.Context, r *http.Requ
 // pointingCNAMETargets is where a refusal tells the customer to point their
 // CNAME: the operator's label under each hoster domain.
 func (h *GatewayHandler) pointingCNAMETargets() []string {
-	hosters, _, cname := h.loadGatewayDomainConfig()
+	hosters, _, cname, _ := h.loadGatewayDomainConfig()
 	bases := make([]string, 0, len(hosters))
 	for _, hd := range hosters {
 		bases = append(bases, hd.Domain)

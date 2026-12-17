@@ -34,7 +34,7 @@ func TestEnrollPeerTx_FixedIPTaken(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectRollback()
 
-	_, _, err = s.EnrollPeerTx(1, 5, "block", "pubA", "10.0.99.7", "leader-01",
+	_, _, _, err = s.EnrollPeerTx(1, 5, "block", "pubA", "10.0.99.7", "leader-01",
 		func(map[string]bool) (string, error) { return "", nil })
 	if !errors.Is(err, ErrWarpIPTaken) {
 		t.Fatalf("EnrollPeerTx with a taken fixed IP: got %v, want ErrWarpIPTaken", err)
@@ -66,7 +66,7 @@ func TestEnrollPeerTx_RevokedKeyInsertsNothing(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"one"}))
 	mock.ExpectRollback()
 
-	_, _, err = s.EnrollPeerTx(1, 5, "block", "pubA", "", "leader-01",
+	_, _, _, err = s.EnrollPeerTx(1, 5, "block", "pubA", "", "leader-01",
 		func(map[string]bool) (string, error) { return "10.0.99.2", nil })
 	if !errors.Is(err, ErrWarpKeyRevoked) {
 		t.Fatalf("EnrollPeerTx with a revoked key: got %v, want ErrWarpKeyRevoked", err)

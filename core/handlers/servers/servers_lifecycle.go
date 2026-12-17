@@ -720,10 +720,12 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	if h.d.Queue == nil {
-		if proxyOff && !applyInstallProxyOff(w, h.d, srv) {
+		restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+		if !ok {
 			return
 		}
 		if !recordSetup() {
+			restoreProxy()
 			return
 		}
 	}
@@ -865,7 +867,8 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 
 		// Past every refusal: only an install that is going out switches
 		// forwarding off.
-		if proxyOff && !applyInstallProxyOff(w, h.d, srv) {
+		restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+		if !ok {
 			return
 		}
 		// Recorded before anything is written: unrecorded, the node's answer
@@ -876,6 +879,7 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !recordSetup() {
+			restoreProxy()
 			return
 		}
 		// Past the last refusal, and before the install record below is
@@ -980,6 +984,7 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 			if proxyDefault {
 				h.switchProxyProtocolOff(r.Context(), srv)
 			}
+			restoreProxy()
 			httpx.SendJSONError(w, "Failed to queue setup", 500)
 			return
 		}
@@ -1232,7 +1237,8 @@ func (h *ServerHandler) ReinstallServer(w http.ResponseWriter, r *http.Request) 
 	combinedJvmFlags := strings.TrimSpace(defaultJvmFlags + " " + extraFlags)
 
 	// Past every refusal, as in setup.
-	if proxyOff && !applyInstallProxyOff(w, h.d, srv) {
+	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	if !ok {
 		return
 	}
 	// Recorded before anything is written, as in setup.
@@ -1243,6 +1249,7 @@ func (h *ServerHandler) ReinstallServer(w http.ResponseWriter, r *http.Request) 
 
 	// Update DB (start_command is display-only; node builds the real command)
 	if err := h.d.Store.UpdateServerSetup(serverID, javaImage, "", subName, extraFlags, installerType, mcVersion, buildNumber); err != nil {
+		restoreProxy()
 		httpx.SendJSONError(w, "Failed to update server", 500)
 		return
 	}
@@ -1252,6 +1259,7 @@ func (h *ServerHandler) ReinstallServer(w http.ResponseWriter, r *http.Request) 
 	undo := func() {
 		h.d.Store.UpdateServerSetup(serverID, srv.GameImage, srv.StartCommand, srv.ActiveSubServer, srv.ExtraJvmFlags, srv.InstallerType, srv.MinecraftVersion, srv.BuildNumber)
 		h.d.Store.UpdateServerStatus(serverID, srv.Status)
+		restoreProxy()
 	}
 
 	if h.d.Queue != nil {
@@ -1502,10 +1510,15 @@ func (h *ServerHandler) SwitchSubServer(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// While real player IP is on, only a sub-server known to expect the
-	// header may become the running one; any other would lock everyone out.
+	// header may become the running one; any other would lock everyone out. In
+	// auto mode forwarding goes off with the switch instead, as for an install,
+	// and the reconcile turns it on again when the new one shows it expects it.
+	proxyOff := false
 	if srv.ProxyProtocol && subName != srv.ActiveSubServer {
 		ok, err := services.ProxyProtocolSubConfigured(r.Context(), h.d.Redis, srv.UUID, subName)
-		if err != nil || !ok {
+		vouched := err == nil && ok
+		proxyOff = !vouched && proxyAutoReconciled(h.d, srv)
+		if !vouched && !proxyOff {
 			httpx.SendJSONErrorCode(w, "Real player IP is on for this server, and "+subName+" is not known to be set up for it. Turn off Real player IP (Routes) first, then switch.",
 				"proxy_protocol_on", http.StatusConflict)
 			return
@@ -1522,7 +1535,13 @@ func (h *ServerHandler) SwitchSubServer(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Past every refusal.
+	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	if !ok {
+		return
+	}
 	if err := h.d.Store.UpdateServerActiveSubServer(serverID, subName); err != nil {
+		restoreProxy()
 		httpx.SendJSONError(w, "Failed to update server", 500)
 		return
 	}
@@ -1630,6 +1649,7 @@ func (h *ServerHandler) SwitchSubServer(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 			rollbackUndo(context.Background())
+			restoreProxy()
 			h.d.Store.UpdateServerDesiredState(serverID, srv.DesiredState)
 			services.PublishDesiredState(r.Context(), h.d.Redis, srv.UUID, srv.DesiredState)
 			httpx.SendJSONError(w, "Could not reach the node to switch the sub-server. The switch did not happen; try again.", http.StatusServiceUnavailable)

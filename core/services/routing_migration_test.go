@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -136,7 +137,7 @@ func TestRoutingMigrationRunPropagatesAFailedFleetLoad(t *testing.T) {
 // pinned server came back unpinned.
 func TestRoutingRedeployKeepsTheCpuset(t *testing.T) {
 	rdb := newQueueTestRedis(t)
-	m := &RoutingMigrationService{redis: rdb, queue: NewQueueService(rdb), store: statusStore{status: "online"}}
+	m := &RoutingMigrationService{redis: rdb, queue: NewQueueService(rdb), store: statusStore{status: "online", row: models.Server{CPUPinningMode: "manual", Cpuset: "2-3"}, nodeToken: "node-tok"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := models.Server{UUID: "srv-pin", NodeAddress: "node-tok", Cpuset: "2-3", Memory: 2048}
 	done := make(chan struct{})
@@ -158,14 +159,31 @@ func TestRoutingRedeployKeepsTheCpuset(t *testing.T) {
 	t.Fatal("no command was sent")
 }
 
-// statusStore answers the settle poll with one fixed status.
+// statusStore answers the settle poll with one fixed status. row is the rest
+// of the server, nodeToken ("tok" when empty) its node's.
 type statusStore struct {
 	store.Store
-	status string
+	status    string
+	row       models.Server
+	nodeToken string
+	err       error
 }
 
-func (s statusStore) GetServerByUUID(string) (*models.Server, error) {
-	return &models.Server{Status: s.status}, nil
+func (s statusStore) GetServerByUUID(uuid string) (*models.Server, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	srv := s.row
+	srv.UUID, srv.Status = uuid, s.status
+	return &srv, nil
+}
+
+func (s statusStore) GetNodeByID(int) (*models.Node, error) {
+	tok := s.nodeToken
+	if tok == "" {
+		tok = "tok"
+	}
+	return &models.Node{Token: tok, CpusetCpus: "0-1"}, nil
 }
 
 func redeployFor(t *testing.T, status string) (error, []string) {
@@ -229,6 +247,52 @@ func TestRoutingRedeployReadsTheStatusWhenItsTurnComes(t *testing.T) {
 	}
 	if n, _ := rdb.XLen(context.Background(), "dylaris:node:tok:cmds").Result(); n != 0 {
 		t.Errorf("%d command(s) sent to a server that started moving after the fleet load", n)
+	}
+}
+
+// A server's turn can come an hour after the fleet load. The config sent then
+// is what it has now: the loaded one put back the RAM, image and sub-server of
+// before, and after a move it went to the node the server had left.
+func TestRoutingRedeploySendsTheConfigOfItsTurn(t *testing.T) {
+	rdb := newQueueTestRedis(t)
+	row := models.Server{Memory: 8192, GameImage: "new-image", ActiveSubServer: "lobby", NodeID: 2}
+	m := &RoutingMigrationService{redis: rdb, queue: NewQueueService(rdb), store: statusStore{status: "online", row: row, nodeToken: "node-new"}}
+	old := models.Server{UUID: "srv", NodeAddress: "node-old", Status: "online", Memory: 2048, GameImage: "old-image", ActiveSubServer: "main"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.redeployServer(ctx, old, "gateway"); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	if n, _ := rdb.XLen(context.Background(), "dylaris:node:node-old:cmds").Result(); n != 0 {
+		t.Error("the node the server left was commanded")
+	}
+	msgs, _ := rdb.XRange(context.Background(), "dylaris:node:node-new:cmds", "-", "+").Result()
+	if len(msgs) != 1 {
+		t.Fatalf("%d commands to the server's node, want 1", len(msgs))
+	}
+	data, _ := msgs[0].Values["data"].(string)
+	for _, want := range []string{`"ram":8192`, `"image":"new-image"`, `"activeSubServer":"lobby"`, `"cpusetCpus":"0-1"`} {
+		if !strings.Contains(data, want) {
+			t.Errorf("command carries no %s: %s", want, data)
+		}
+	}
+}
+
+// Without the current row there is nothing safe to send; a deleted server is
+// simply done.
+func TestRoutingRedeployNeverSendsAStaleConfig(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		fail bool
+	}{{errors.New("db down"), true}, {sql.ErrNoRows, false}} {
+		rdb := newQueueTestRedis(t)
+		m := &RoutingMigrationService{redis: rdb, queue: NewQueueService(rdb), store: statusStore{err: tc.err}}
+		err := m.redeployServer(context.Background(), models.Server{UUID: "srv", NodeAddress: "tok", Status: "online"}, "gateway")
+		n, _ := rdb.XLen(context.Background(), "dylaris:node:tok:cmds").Result()
+		if (err != nil) != tc.fail || n != 0 {
+			t.Errorf("%v: err %v, %d command(s); want failed=%v and none", tc.err, err, n, tc.fail)
+		}
 	}
 }
 

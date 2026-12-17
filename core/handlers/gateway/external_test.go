@@ -57,6 +57,10 @@ type extStore struct {
 	// retiredThisMonth: retirements already used this month beyond the kits
 	// retiring now, for the budget refusal.
 	retiredThisMonth int64
+	// managed are the domains servers hold in the hub.
+	managed map[string]store.ManagedRouteClaim
+	// settingsErr fails every settings read, as a lost database does.
+	settingsErr error
 	// billing overrides the default billing row (active, 5 links) per user.
 	billing map[string]*store.UserBilling
 	// peaks are the daily player peaks, by owner (see ListPlayerPeaks).
@@ -77,7 +81,16 @@ func (f *extStore) GetTrafficLimit(scope, region, kind string) (*models.TrafficL
 	return f.limits[scope], nil
 }
 
-func (f *extStore) GetSetting(key string) (string, error) { return f.settings[key], nil }
+// GetSetting answers a key without a row as the real store does.
+func (f *extStore) GetSetting(key string) (string, error) {
+	if f.settingsErr != nil {
+		return "", f.settingsErr
+	}
+	if v, ok := f.settings[key]; ok {
+		return v, nil
+	}
+	return "", sql.ErrNoRows
+}
 
 func (f *extStore) GetUserBilling(userID string) (*store.UserBilling, error) {
 	if b := f.billing[userID]; b != nil {
@@ -141,6 +154,13 @@ func (f *extStore) GetWarpAPIKeyByNodeID(nodeID string) (*store.WarpAPIKey, erro
 		}
 	}
 	return nil, sql.ErrNoRows
+}
+
+func (f *extStore) GetManagedRouteClaim(domain string) (*store.ManagedRouteClaim, error) {
+	if c, ok := f.managed[domain]; ok {
+		return &c, nil
+	}
+	return nil, nil
 }
 
 func (f *extStore) ListCoreLinkRoutes() ([]store.CoreLinkRoute, error) { return f.routes, nil }

@@ -242,3 +242,27 @@ func TestDeleteDNSAccountRecords(t *testing.T) {
 		t.Errorf("orphaned = %v, want %v", orphaned, want)
 	}
 }
+
+// A provider that deletes by name keeps Core's record where a hand-made one
+// shares the name; only that one is reported for the admin to remove.
+func TestDeleteDNSAccountRecordsReportsASharedName(t *testing.T) {
+	enc, err := EncryptDNSCredentials(testClusterSecret, map[string]string{"api_token": "tok-SECRET-123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &deleteAccountStore{owned: []store.DNSOwnedRecord{
+		{ID: 1, AccountID: 1, Zone: "example.com", Name: "play", Type: "A", Value: "203.0.113.10"},
+		{ID: 2, AccountID: 1, Zone: "example.com", Name: "solo", Type: "A", Value: "203.0.113.10"},
+	}}
+	prov := &fakeDNSProvider{byName: true, recs: map[string][]dnsprov.Record{"example.com": {
+		{Name: "play", Type: "A", Value: "203.0.113.10"},
+		{Name: "play", Type: "A", Value: "198.51.100.5"},
+		{Name: "solo", Type: "A", Value: "203.0.113.10"},
+	}}}
+	orphaned, err := DeleteDNSAccountRecords(context.Background(), st, testClusterSecret,
+		store.DNSAccount{ID: 1, Provider: "porkbun", EncCredentials: enc},
+		func(string, map[string]string) (dnsprov.Provider, error) { return prov, nil })
+	if err != nil || !reflect.DeepEqual(orphaned, []string{"play.example.com"}) {
+		t.Fatalf("orphaned = %v, %v; want [play.example.com]", orphaned, err)
+	}
+}

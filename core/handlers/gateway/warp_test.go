@@ -80,7 +80,7 @@ func (f *warpFakeStore) CountWarpPeersByRegion() (map[string]int, error) {
 	}
 	return out, nil
 }
-func (f *warpFakeStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (string, string, error) {
+func (f *warpFakeStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (string, string, string, error) {
 	wgIP := fixedIP
 	if wgIP == "" {
 		taken := map[string]bool{}
@@ -89,12 +89,12 @@ func (f *warpFakeStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedI
 		}
 		ip, err := allocIP(taken)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		wgIP = ip
 	}
 	_, _ = f.InsertWarpPeer(store.WarpPeer{APIKeyID: keyID, Pubkey: pubkey, WGIP: wgIP, Region: region})
-	return wgIP, "", nil
+	return wgIP, "", "", nil
 }
 
 func (f *warpFakeStore) CreateWarpAPIKey(k store.WarpAPIKey) (int, error) {

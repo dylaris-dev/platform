@@ -20,9 +20,11 @@ func ValidProxyMode(m string) bool {
 
 // ProxyAutoServer is a server whose mode is auto, with what is applied now.
 type ProxyAutoServer struct {
-	ID     int
-	UUID   string
-	Active bool
+	ID        int
+	UUID      string
+	Active    bool
+	Status    string
+	ActiveSub string
 }
 
 func (s *PostgresStore) GetServerProxyMode(id int) (string, error) {
@@ -41,7 +43,7 @@ func (s *PostgresStore) SetServerProxyMode(id int, mode string) error {
 
 // ListProxyAutoServers is every server in auto mode, for the reconcile.
 func (s *PostgresStore) ListProxyAutoServers() ([]ProxyAutoServer, error) {
-	rows, err := s.db.Query(`SELECT id, uuid, proxy_protocol FROM servers WHERE proxy_protocol_mode = 'auto' ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, uuid, proxy_protocol, COALESCE(status, ''), COALESCE(active_sub_server, '') FROM servers WHERE proxy_protocol_mode = 'auto' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +51,7 @@ func (s *PostgresStore) ListProxyAutoServers() ([]ProxyAutoServer, error) {
 	out := []ProxyAutoServer{}
 	for rows.Next() {
 		var p ProxyAutoServer
-		if err := rows.Scan(&p.ID, &p.UUID, &p.Active); err != nil {
+		if err := rows.Scan(&p.ID, &p.UUID, &p.Active, &p.Status, &p.ActiveSub); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

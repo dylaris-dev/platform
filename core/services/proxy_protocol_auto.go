@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,10 +25,17 @@ func ServerProxyReadyKey(uuid string) string { return "dylaris:server:" + uuid +
 // proxyAutoWant decides an auto server's forwarding. ok=false means "change
 // nothing": the node has not said (an old node, a stopped server whose answer
 // expired), and guessing either way could lock players out or drop the IP.
-func proxyAutoWant(ready string, platformOn bool, routes int, routesWithCap int) (want, ok bool) {
+// routesWithout counts only links that are online and lack the capability. A
+// link not heard from right now, or no route in Redis, is not a "cannot".
+func proxyAutoWant(ready string, platformOn bool, routes, routesWithCap, routesWithout int) (want, ok bool) {
 	switch ready {
 	case "1":
-		return platformOn && routes > 0 && routesWithCap == routes, true
+		switch {
+		case !platformOn || routesWithout > 0:
+			return false, true
+		case routes > 0 && routesWithCap == routes:
+			return true, true
+		}
 	case "0":
 		return false, true
 	}
@@ -55,47 +63,65 @@ func ReconcileProxyAuto(ctx context.Context, st proxyAutoStore, rdb *redis.Clien
 		log.Printf("proxy-protocol auto: routes: %v", err)
 		return
 	}
-	capCache := map[string]bool{}
-	hasCap := func(tunnel string) (bool, error) {
-		if v, ok := capCache[tunnel]; ok {
+	type linkState struct{ online, carries bool }
+	links := map[string]linkState{}
+	linkOf := func(tunnel string) (linkState, error) {
+		if v, ok := links[tunnel]; ok {
 			return v, nil
 		}
-		v, err := LinkAnnouncesCap(ctx, rdb, tunnel, "client-addr")
+		caps, online, err := linkPresence(ctx, rdb, tunnel)
+		v := linkState{online, slices.Contains(caps, "client-addr")}
 		if err == nil {
-			capCache[tunnel] = v
+			links[tunnel] = v
 		}
 		return v, err
 	}
 	for _, srv := range servers {
+		if srv.Status == "installing" || srv.Status == "stopping" {
+			// The answer is about software that is going away, and a last ping
+			// of it can land after the install or switch dropped the key.
+			if err := rdb.Del(ctx, ServerProxyReadyKey(srv.UUID)).Err(); err != nil {
+				log.Printf("proxy-protocol auto: server %d: drop the old answer: %v", srv.ID, err)
+			}
+			continue
+		}
 		ready, err := rdb.Get(ctx, ServerProxyReadyKey(srv.UUID)).Result()
 		if err != nil && err != redis.Nil {
 			continue
 		}
-		n, withCap, capErr := 0, 0, false
+		n, withCap, without, capErr := 0, 0, 0, false
 		for _, rt := range routes {
 			if !RouteBelongsToServer(rt, srv.UUID) {
 				continue
 			}
 			n++
-			ok, err := hasCap(rt.TunnelID)
+			link, err := linkOf(rt.TunnelID)
 			if err != nil {
 				capErr = true
 				break
 			}
-			if ok {
+			switch {
+			case link.carries:
 				withCap++
+			case link.online:
+				without++
 			}
 		}
 		if capErr {
 			continue
 		}
-		want, ok := proxyAutoWant(ready, platformOn, n, withCap)
+		want, ok := proxyAutoWant(ready, platformOn, n, withCap, without)
 		if !ok || want == srv.Active {
 			continue
 		}
 		if err := ApplyServerProxyProtocol(ctx, st, rdb, hub, srv.ID, srv.UUID, want); err != nil {
 			log.Printf("proxy-protocol auto: server %d -> %v: %v", srv.ID, want, err)
 			continue
+		}
+		if want {
+			if err := MarkProxyProtocolSubConfigured(ctx, rdb, srv.UUID, srv.ActiveSub); err != nil {
+				log.Printf("proxy-protocol auto: server %d: recording %s: %v", srv.ID, srv.ActiveSub, err)
+			}
 		}
 		log.Printf("proxy-protocol auto: server %d forwarding %v (server reported proxy_ready=%s)", srv.ID, want, ready)
 	}

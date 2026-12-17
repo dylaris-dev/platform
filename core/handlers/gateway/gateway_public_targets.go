@@ -12,6 +12,7 @@ import (
 
 	"dylaris-core/handlers/audit"
 	"dylaris-core/handlers/httpx"
+	"dylaris-core/services"
 	"dylaris-pkg/validate"
 )
 
@@ -84,7 +85,7 @@ func (h *ExternalGatewayHandler) checkExternalTarget(w http.ResponseWriter, r *h
 	}
 	userID, _ := r.Context().Value("userID").(string)
 	allowed, err := h.gw.d.Store.GetSetting(publicTargetsKey(userID))
-	if err != nil {
+	if services.SettingReadFailed(err) {
 		// Fail closed: treated as "not enabled".
 		log.Printf("gateway: reading %s failed, public targets treated as off: %v", publicTargetsKey(userID), err)
 		allowed = ""
@@ -104,7 +105,7 @@ func (h *GatewayHandler) GetPublicTargets(w http.ResponseWriter, r *http.Request
 		return
 	}
 	v, err := h.d.Store.GetSetting(publicTargetsKey(userID))
-	if err != nil {
+	if services.SettingReadFailed(err) {
 		httpx.SendJSONError(w, "Failed to read the setting", http.StatusInternalServerError)
 		return
 	}

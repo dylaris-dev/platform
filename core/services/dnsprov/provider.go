@@ -51,10 +51,12 @@ type Provider interface {
 // adapter wraps any libdns provider value. The interfaces are asserted once at
 // construction so a package that lacks one fails at New, not on the first sync.
 type adapter struct {
-	get   libdns.RecordGetter
-	set   libdns.RecordSetter
-	del   libdns.RecordDeleter
-	zones libdns.ZoneLister // nil when the package cannot list zones
+	// byName: the package deletes by name and type alone, see DeleteRecords.
+	byName bool
+	get    libdns.RecordGetter
+	set    libdns.RecordSetter
+	del    libdns.RecordDeleter
+	zones  libdns.ZoneLister // nil when the package cannot list zones
 }
 
 func newAdapter(p any) (*adapter, error) {
@@ -71,6 +73,19 @@ func newAdapter(p any) (*adapter, error) {
 	}
 	a.zones, _ = p.(libdns.ZoneLister)
 	return a, nil
+}
+
+// SharedNameError is returned by DeleteRecords for records left in place
+// because their name also holds one the caller did not ask to delete, and the
+// provider package cannot tell the two apart. Every other record is deleted.
+type SharedNameError struct{ Records []Record }
+
+func (e *SharedNameError) Error() string {
+	names := make([]string, 0, len(e.Records))
+	for _, r := range e.Records {
+		names = append(names, r.Type+" "+r.Name)
+	}
+	return "kept " + strings.Join(names, ", ") + ": the name also holds a record DYLARIS did not write, and this provider can only delete both. Delete it at the provider by hand"
 }
 
 func (a *adapter) ListZones(ctx context.Context) ([]string, error) {
@@ -93,7 +108,7 @@ func (a *adapter) GetRecords(ctx context.Context, zone string) ([]Record, error)
 	if err != nil {
 		return nil, err
 	}
-	return fromLibdns(rs)
+	return fromLibdns(zone, rs)
 }
 
 func (a *adapter) SetRecords(ctx context.Context, zone string, recs []Record) ([]Record, error) {
@@ -105,7 +120,7 @@ func (a *adapter) SetRecords(ctx context.Context, zone string, recs []Record) ([
 	if err != nil {
 		return nil, err
 	}
-	return fromLibdns(out)
+	return fromLibdns(zone, out)
 }
 
 func (a *adapter) DeleteRecords(ctx context.Context, zone string, recs []Record) error {
@@ -114,12 +129,60 @@ func (a *adapter) DeleteRecords(ctx context.Context, zone string, recs []Record)
 	// which would make an exact match silently delete nothing. An SRV value is one
 	// string ("priority weight port target") with no per-field wildcard, so it
 	// stays exact; it is the priority/weight we wrote ourselves.
-	in, err := toLibdnsAll(recs, 0)
-	if err != nil {
-		return err
+	var shared []Record
+	if a.byName {
+		existing, err := a.GetRecords(ctx, zone)
+		if err != nil {
+			return err
+		}
+		recs, shared = splitShared(existing, recs)
 	}
-	_, err = a.del.DeleteRecords(ctx, zone, in)
-	return err
+	if len(recs) > 0 {
+		in, err := toLibdnsAll(recs, 0)
+		if err != nil {
+			return err
+		}
+		if _, err = a.del.DeleteRecords(ctx, zone, in); err != nil {
+			return err
+		}
+	}
+	if len(shared) > 0 {
+		return &SharedNameError{Records: shared}
+	}
+	return nil
+}
+
+// splitShared sorts the records of del that are still in the zone into those
+// alone at their name and type (besides others of del) and those sharing it.
+func splitShared(existing, del []Record) (alone, shared []Record) {
+	norm := func(r Record) Record {
+		name := strings.ToLower(strings.TrimSuffix(r.Name, "."))
+		if name == "@" {
+			name = ""
+		}
+		return Record{Name: name, Type: r.Type, Value: strings.ToLower(strings.TrimSuffix(r.Value, ".")), Port: r.Port}
+	}
+	key := func(r Record) Record { r = norm(r); return Record{Name: r.Name, Type: r.Type} }
+	ours, present, foreign := map[Record]bool{}, map[Record]bool{}, map[Record]bool{}
+	for _, d := range del {
+		ours[norm(d)] = true
+	}
+	for _, e := range existing {
+		present[norm(e)] = true
+		if !ours[norm(e)] {
+			foreign[key(e)] = true
+		}
+	}
+	for _, d := range del {
+		switch {
+		case !present[norm(d)]:
+		case foreign[key(d)]:
+			shared = append(shared, d)
+		default:
+			alone = append(alone, d)
+		}
+	}
+	return alone, shared
 }
 
 func toLibdnsAll(recs []Record, ttl time.Duration) ([]libdns.Record, error) {
@@ -169,10 +232,12 @@ func toLibdns(r Record, ttl time.Duration) (libdns.Record, error) {
 // An A record, or a _minecraft._tcp SRV, that does not parse is an ERROR rather
 // than a skip: dropping it would let the caller believe the name is free and
 // create a duplicate. The error names the record, never its content.
-func fromLibdns(rs []libdns.Record) ([]Record, error) {
+func fromLibdns(zone string, rs []libdns.Record) ([]Record, error) {
 	var out []Record
 	for _, r := range rs {
 		rr := r.RR()
+		// Some packages report absolute names (porkbun its SRVs).
+		rr.Name = libdns.RelativeName(rr.Name, zone)
 		// A CNAME is reported by name only: its target is not ours to read, but a
 		// CNAME at a name Core wants makes an A there invalid, so the caller must
 		// see it to refuse the name.

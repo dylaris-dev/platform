@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -413,4 +414,43 @@ func TestWarpKeyLookupFaultIsNotNotFound(t *testing.T) {
 // No beam issuer keys: the publish after a kit or billing change is a no-op here.
 func (*revokeFakeStore) ListBeamIssuerKeysByOwner(string) ([]models.BeamIssuerKey, error) {
 	return nil, nil
+}
+
+func (f *revokeFakeStore) ListWarpLeaders() ([]store.WarpLeader, error) {
+	var out []store.WarpLeader
+	for _, ls := range f.leadersByRegion {
+		out = append(out, ls...)
+	}
+	return out, nil
+}
+
+func (f *revokeFakeStore) UpsertWarpLeader(string, string, string, bool) error { return nil }
+
+// Disabling writes only the row, and the running leader keeps the peers it
+// has: it is asked to resync so it drops the ones that are not its own.
+func TestUpsertLeader_TogglingEnabledResyncsTheLeader(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		was, now   bool
+		wantResync bool
+	}{
+		{"disabled", true, false, true},
+		{"enabled again", false, true, true},
+		{"endpoint edit", true, true, false}, // a resync resets live tunnels
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, fs := newRevokeTestHandler(t)
+			fs.leadersByRegion = map[string][]store.WarpLeader{"eu": {{LeaderID: "leader-01", Region: "eu", Endpoint: "a:1", Enabled: tc.was}}}
+			body, _ := json.Marshal(map[string]any{"leaderId": "leader-01", "region": "eu", "endpoint": "b:1", "enabled": tc.now})
+			rec := httptest.NewRecorder()
+			h.UpsertLeader(rec, httptest.NewRequest("PUT", "/", bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			n, _ := h.d.Redis.Exists(context.Background(), "dylaris:warp:leader-01:resync-request").Result()
+			if (n == 1) != tc.wantResync {
+				t.Errorf("resync requested = %v, want %v", n == 1, tc.wantResync)
+			}
+		})
+	}
 }

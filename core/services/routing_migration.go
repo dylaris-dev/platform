@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -223,25 +225,33 @@ done:
 	log.Printf("[RoutingMigration] complete: %d done, %d failed", done, failed)
 }
 
-func (m *RoutingMigrationService) redeployServer(ctx context.Context, srv models.Server, newMode string) error {
-	// NodeAddress carries the node token from GetAllActiveServers
-	nodeToken := srv.NodeAddress
+func (m *RoutingMigrationService) redeployServer(ctx context.Context, listed models.Server, newMode string) error {
+	// The whole row is read now, not taken from the fleet load: the batches can
+	// reach a server an hour later. Sending the listed config undid a resize or
+	// a sub-server switch made meanwhile, and after a move it recreated the
+	// server on the node it had left.
+	srv, err := m.store.GetServerByUUID(listed.UUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // deleted since
+	}
+	if err != nil {
+		return fmt.Errorf("read server: %w", err)
+	}
 
 	// An install or a move recreates the container itself when it ends, and
 	// the node binds by the mode current at that moment; a server being
 	// stopped is recreated by its next start. Recreating it here raced the
 	// install's own last step over the same container name, and rewrote the
 	// config of a server whose directory a move was archiving (a move's stop
-	// phase reads "stopping"). Read now, not from the fleet load: the batches
-	// can reach a server minutes later.
-	status := srv.Status
-	if latest, err := m.store.GetServerByUUID(srv.UUID); err == nil && latest != nil {
-		status = latest.Status
-	}
-	switch status {
+	// phase reads "stopping").
+	switch srv.Status {
 	case "installing", "migrating", "stopping":
-		log.Printf("[RoutingMigration] server %s is %s; it takes the new routing when its container is next recreated", srv.UUID, status)
+		log.Printf("[RoutingMigration] server %s is %s; it takes the new routing when its container is next recreated", srv.UUID, srv.Status)
 		return nil
+	}
+	node, err := m.store.GetNodeByID(srv.NodeID)
+	if err != nil {
+		return fmt.Errorf("read node: %w", err)
 	}
 
 	type dockerCfg struct {
@@ -267,22 +277,21 @@ func (m *RoutingMigrationService) redeployServer(ctx context.Context, srv models
 		ActiveSubServer: srv.ActiveSubServer,
 		Docker: dockerCfg{
 			RAM:           srv.Memory,
-			RAMPaddingMB:  srv.EffectiveRAMPaddingMB, // resolved for its node by GetAllActiveServers
+			RAMPaddingMB:  srv.EffectiveRAMPaddingMB, // resolved for its node by the store
 			CPULimit:      srv.CPULimit,
 			DiskLimit:     srv.DiskLimit,
 			Image:         srv.GameImage,
 			Command:       srv.StartCommand,
 			ExtraJvmFlags: srv.ExtraJvmFlags,
-			// The effective cpuset (GetAllActiveServers). Without it every
-			// recreated container lost its pinning.
-			CpusetCpus: srv.Cpuset,
+			// Without it every recreated container lost its pinning.
+			CpusetCpus: models.EffectiveCpuset(srv.CPUPinningMode, srv.Cpuset, node.CpusetCpus),
 			// hostPort=0 → node auto-allocates (ip_port mode) or skips binding (gateway mode)
 			HostPort:      0,
 			ContainerPort: srv.ContainerPort,
 		},
 	}
 
-	if err := m.queue.SendCommand(ctx, nodeToken, "update_resources", cfg, nil); err != nil {
+	if err := m.queue.SendCommand(ctx, node.Token, "update_resources", cfg, nil); err != nil {
 		return err
 	}
 

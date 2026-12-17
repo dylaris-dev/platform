@@ -479,41 +479,42 @@ const warpEnrollLock int64 = 0x77617270 // "warp"
 // EnrollPeerTx atomically enforces the key's connection limit, allocates a WG IP
 // (via allocIP, given the set of currently-taken IPs), and inserts the peer —
 // all under one transaction + advisory lock. For "kill_old" at the limit it
-// evicts the oldest peer for the key and returns its pubkey in `evicted`.
+// evicts the oldest peer for the key and returns its pubkey in `evicted` and
+// the region it lived in, which need not be `region`.
 // Returns ErrWarpLimitReached when the limit is hit under any non-"kill_old" policy.
 // The peer pins to `region`; the IP comes from that region's subnet (allocIP),
 // but the taken-set is global because region subnets never overlap.
-func (s *PostgresStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (wgIP string, evicted string, err error) {
+func (s *PostgresStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedIP, region string, allocIP func(taken map[string]bool) (string, error)) (wgIP, evicted, evictedRegion string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
 
 	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock($1)`, warpEnrollLock); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	var live int
 	if err = tx.QueryRow(warpEnrollKeyLiveSQL, keyID).Scan(&live); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", "", ErrWarpKeyRevoked
+			return "", "", "", ErrWarpKeyRevoked
 		}
-		return "", "", err
+		return "", "", "", err
 	}
 
 	var count int
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM warp_peers WHERE api_key_id = $1`, keyID).Scan(&count); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if count >= limit {
 		if onNewConn != "kill_old" {
-			return "", "", ErrWarpLimitReached
+			return "", "", "", ErrWarpLimitReached
 		}
 		if err = tx.QueryRow(
 			`DELETE FROM warp_peers
 			 WHERE id = (SELECT id FROM warp_peers WHERE api_key_id = $1 ORDER BY id LIMIT 1)
-			 RETURNING pubkey`, keyID).Scan(&evicted); err != nil {
-			return "", "", err
+			 RETURNING pubkey, region`, keyID).Scan(&evicted, &evictedRegion); err != nil {
+			return "", "", "", err
 		}
 	}
 
@@ -523,44 +524,44 @@ func (s *PostgresStore) EnrollPeerTx(keyID, limit int, onNewConn, pubkey, fixedI
 		// surfacing a raw wg_ip UNIQUE violation from the INSERT below.
 		var count int
 		if err = tx.QueryRow(`SELECT COUNT(*) FROM warp_peers WHERE wg_ip = $1`, fixedIP).Scan(&count); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		if count > 0 {
-			return "", "", ErrWarpIPTaken
+			return "", "", "", ErrWarpIPTaken
 		}
 		wgIP = fixedIP
 	} else {
 		taken := map[string]bool{}
 		rows, qerr := tx.Query(`SELECT wg_ip FROM warp_peers`)
 		if qerr != nil {
-			return "", "", qerr
+			return "", "", "", qerr
 		}
 		for rows.Next() {
 			var ip string
 			if serr := rows.Scan(&ip); serr != nil {
 				rows.Close()
-				return "", "", serr
+				return "", "", "", serr
 			}
 			taken[ip] = true
 		}
 		rows.Close()
 		if rerr := rows.Err(); rerr != nil {
-			return "", "", rerr
+			return "", "", "", rerr
 		}
 		if wgIP, err = allocIP(taken); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
 
 	if _, err = tx.Exec(
 		`INSERT INTO warp_peers (api_key_id, pubkey, wg_ip, region) VALUES ($1,$2,$3,$4)`,
 		keyID, pubkey, wgIP, region); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err = tx.Commit(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return wgIP, evicted, nil
+	return wgIP, evicted, evictedRegion, nil
 }
 
 // GetWarpAPIKeyByNodeID returns the warp key for a link identity (node_id),

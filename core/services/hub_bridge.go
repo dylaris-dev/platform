@@ -595,6 +595,17 @@ func (g *RedisGateway) CreateRouteViaLink(ownerID string, domain string, linkTok
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// A server's route has no key while its link is withdrawn, so SETNX alone
+	// would hand its domain over and the hub would overwrite us later.
+	if stored == nil {
+		held, err := ManagedRouteHeld(ctx, g.store, g.redis, domain)
+		if err != nil {
+			return err
+		}
+		if held {
+			return ErrRouteDomainTaken
+		}
+	}
 	// SETNX, not SET: one domain, one owner. Two tenants can post the same
 	// domain at the same moment, so the claim has to be atomic - a read-then-
 	// write here would let both through and hand the loser's players to the
@@ -716,6 +727,19 @@ func (g *RedisGateway) DeleteRoute(domain string) error {
 	}); err != nil {
 		return err
 	}
+	// After the push, so a failed one can be repeated with the hold intact.
+	if err := g.store.DeleteManagedRouteClaim(domain); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// The editions go with the route: the next owner of the name would inherit
+	// "Bedrock only" otherwise. Best-effort, the route itself is gone.
+	if err := g.store.DeleteRouteEdition(domain); err != nil {
+		log.Printf("delete route %s: editions: %v", domain, err)
+	} else if err := g.redis.HDel(ctx, RouteEditionsKey, domain).Err(); err != nil {
+		log.Printf("delete route %s: published editions: %v", domain, err)
+	}
 	if stored != nil {
 		return nil
 	}
@@ -731,8 +755,6 @@ func (g *RedisGateway) DeleteRoute(domain string) error {
 	// hiccup here must not report the delete as failed - and if the hub's sync
 	// republishes the key before it processes the queue, the next sweep or the
 	// next delete clears it, exactly as for the per-server cleanup.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	pipe := g.redis.Pipeline()
 	pipe.Del(ctx, "route:"+domain)
 	pipe.SRem(ctx, "sys:index:routes", domain)
@@ -1102,20 +1124,27 @@ func LinkAnnouncesCap(ctx context.Context, rdb *redis.Client, token, cap string)
 // LinkCaps returns every capability the link behind token announced; nil for an
 // offline or old link (see LinkAnnouncesCap).
 func LinkCaps(ctx context.Context, rdb *redis.Client, token string) ([]string, error) {
+	caps, _, err := linkPresence(ctx, rdb, token)
+	return caps, err
+}
+
+// linkPresence also says whether the link is heard from at all. The key lives
+// 15 s, so a missing one says nothing about what the link can do.
+func linkPresence(ctx context.Context, rdb *redis.Client, token string) (caps []string, online bool, err error) {
 	v, err := rdb.Get(ctx, "online_link:"+token).Result()
 	if errors.Is(err, redis.Nil) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var p struct {
 		Caps []string `json:"caps"`
 	}
 	if json.Unmarshal([]byte(v), &p) != nil {
-		return nil, nil
+		return nil, true, nil
 	}
-	return p.Caps, nil
+	return p.Caps, true, nil
 }
 
 // TargetCarriesClientAddr reports whether target's link can carry the real

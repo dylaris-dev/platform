@@ -16,6 +16,7 @@ type republishFakeStore struct {
 	// gone is a row deleted after ListCoreLinkRoutes listed it.
 	gone     map[string]bool
 	settings map[string]string
+	seen     []store.ManagedRouteSeen
 }
 
 func (f *republishFakeStore) GetCoreLinkRoute(domain string) (*store.CoreLinkRoute, error) {
