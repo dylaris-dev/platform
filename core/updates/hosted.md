@@ -11,6 +11,32 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.17
+
+### Features
+- Nothing.
+
+### Breaking
+- The addresses of your servers on our domains now count against your address limit in the regular check, as they
+  already did when you created one. If you are over it you get an email and 72 hours before anything is switched off.
+- API keys see JVM flags, the start command and CPU pinning of a server only with the "server settings" write
+  permission.
+
+### Security
+- Changing or resetting your password cancels an email change that was still waiting for confirmation.
+- Ten wrong passwords in the account settings pause further attempts for up to 15 minutes, and where two-factor
+  sign-in is required, turning it off signs you out.
+
+### Fixes
+- Billing: backups on your own node's disk are no longer charged or deleted, traffic from before a server moved to
+  your node is not billed, and a payment during our hourly check keeps everything running.
+- The data overage switch in My infrastructure works again; it answered "Nothing to change" before.
+- Real player IP forwarding no longer switches off when your link is briefly silent. There is nothing to do on
+  your machine.
+- Modpacks: a failed Modrinth import no longer uses up your storage, the same version is imported only once, and an
+  import or export with a missing file says so instead of leaving it out.
+- Scheduled restarts apply pending port, RCON and voice changes, and a schedule that can never run is refused.
+
 ## 2026.12.15
 
 ### Features

@@ -8,6 +8,43 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.17
+
+### Features
+- Nothing.
+
+### Breaking
+- Addresses of a customer's servers on your domains now count against their address limit in the over-limit check,
+  as they already did when one was created. A customer over it gets the warning mail and 72 hours first. `core`
+- After "Roll key", a node that lost its stored secret no longer comes back by itself: it waits under Connection
+  attempts until you admit it. A healthy node reconnects as before. `core`
+- `GET /api/nodes` no longer returns `linkSecret`, and the external API shows JVM flags, start command and CPU
+  pinning only to keys with `server.settings.write`. `core`
+
+### Security
+- When the sign-in settings or an API key cannot be read, Core answers "try again in a moment" instead of
+  continuing without the 2FA, email and security-question rules. `core`
+- Where 2FA is required, turning it off signs the user out, and adding rights to a panel role asks for your
+  password. Ten wrong passwords in the account settings pause further attempts for up to 15 minutes. `core` `panel`
+- A password change or reset cancels an email change that was still waiting for confirmation, and a revoked warp
+  key loses access on disabled leaders too. `core`
+
+### Fixes
+- Billing, suspension and account deletion re-check the customer right before they act, so a payment or sign-in
+  that arrives meanwhile counts, and traffic is no longer billed twice. `core`
+- Moving storage can no longer delete or misplace files: the source is not deleted while something else uses
+  it, and copies to AWS S3 no longer fail for a missing length. `core` `panel`
+- Real player IP forwarding stays on when a link is briefly silent, and a server whose software was changed no
+  longer gets it switched back on too early, which locked players out. `core`
+- Backups: a platform backup covers every job of a server, refuses storage on a single node, and a finished
+  archive is no longer deleted when two Cores record it. `core`
+- Scheduled restarts apply pending port, RCON and voice changes, and a schedule that can never run is refused
+  instead of restarting the server again and again. `core`
+- Modpacks: failed imports clean up after themselves, the same version is imported only once, and an export or
+  import with a missing file reports it instead of leaving the file out. `core` `panel`
+- DNS records you made by hand next to ours are kept at Porkbun, GoDaddy, IONOS and Netcup, and Porkbun SRV
+  records are updated and removed correctly. `core`
+
 ## 2026.12.15
 
 ### Features
