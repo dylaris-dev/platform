@@ -27,6 +27,11 @@ var ErrFileTooLargeToOpen = errors.New("this file is too large to open here (ove
 // arrived is a PART of the file, and an editor that saved it would cut it.
 var ErrTransferIncomplete = errors.New("the node stopped sending before the file was complete; try again")
 
+// ErrNodeReadTimeout is a read the node did not finish in time, though its
+// connection is up: a disk or mount that hangs there, or an agent that does
+// not answer.
+var ErrNodeReadTimeout = errors.New("the node did not send the file in time; try again")
+
 var ErrGzipTooLargeToOpen = errors.New("this file is over 10 MB once decompressed, too large to open here; download it instead")
 
 var ErrGzipCorrupt = errors.New("this .gz file could not be decompressed; it is damaged or not gzip. Download it instead")
@@ -66,13 +71,31 @@ func DecodeOpenedFile(path string, data []byte, max int) (content []byte, readon
 	return out, true, nil
 }
 
-// CollectNodeFile gathers a streamed node read into memory, up to max bytes.
-// A node error comes back as the second result; going over max is
-// ErrFileTooLargeToOpen. The caller's CleanupRequest stops the stream.
-func CollectNodeFile(ch <-chan *pb.NodeMessage, max int) ([]byte, *pb.OpError, error) {
+// OpenFileTimeout bounds a read of up to MaxOpenFileBytes for somebody
+// waiting in the browser. Generous, as a customer's node may have a slow uplink.
+const OpenFileTimeout = 2 * time.Minute
+
+// CollectNodeFile gathers a streamed node read into memory, up to max bytes
+// and for at most timeout in all: the stream staying up says nothing about the
+// disk behind it, and a read the node never answers would wait for as long as
+// the connection lives. A node error comes back as the second result; going
+// over max is ErrFileTooLargeToOpen, over timeout ErrNodeReadTimeout. The
+// caller's CleanupRequest stops the stream.
+func CollectNodeFile(ch <-chan *pb.NodeMessage, max int, timeout time.Duration) ([]byte, *pb.OpError, error) {
 	var buf bytes.Buffer
 	complete := false
-	for resp := range ch {
+	deadline := time.After(timeout)
+	for {
+		var resp *pb.NodeMessage
+		ok := false
+		select {
+		case resp, ok = <-ch:
+		case <-deadline:
+			return nil, nil, ErrNodeReadTimeout
+		}
+		if !ok {
+			break
+		}
 		if e := resp.GetError(); e != nil {
 			return nil, e, nil
 		}

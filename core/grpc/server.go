@@ -665,9 +665,11 @@ func (s *Server) NodeConnect(stream pb.NodeService_NodeConnectServer) error {
 			// that holds a key, or held one an operator rejected, never accepts it
 			// again - that is the downgrade the key login exists to prevent.
 			secretLogin := key == nil && rejected == nil && hasSecret
+			// The last case is no login: a node that presents no key is admitted
+			// only on its secret (ConsumeJoinApproval), so it has to be asked.
 			var nonce string
 			var cr *pb.NodeChallengeResponse
-			if len(presented) > 0 || secretLogin {
+			if len(presented) > 0 || secretLogin || (key == nil && hasSecret && auth.SecretProof != "") {
 				var cerr error
 				if nonce, cr, cerr = challenge(); cerr != nil {
 					return cerr

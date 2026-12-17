@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -69,7 +71,9 @@ type ScheduledTaskService struct {
 	// refuseRestart and startSync are the panel restart's own checks and boot
 	// preparation, which live with the power handler. See SetRestartHooks.
 	refuseRestart func(ctx context.Context, srv *models.Server) string
-	startSync     func(srv *models.Server)
+	startSync     func(ctx context.Context, srv *models.Server)
+	// running: the servers a batch of tasks is being carried out for.
+	running perServer[int]
 }
 
 func NewScheduledTaskService(s store.Store, r *redis.Client, q *QueueService, ev *SystemEventsPublisher) *ScheduledTaskService {
@@ -80,9 +84,9 @@ func (s *ScheduledTaskService) SetLeader(l leader.Election) { s.leader = l }
 
 // SetRestartHooks wires what the panel's restart does around the command, so a
 // scheduled one does the same: refuse names why the server must not restart now
-// ("" when it may), sync writes the settings MC reads only at boot. Call before
-// Start.
-func (s *ScheduledTaskService) SetRestartHooks(refuse func(ctx context.Context, srv *models.Server) string, sync func(srv *models.Server)) {
+// ("" when it may), sync writes the settings MC reads only at boot and stops
+// when its ctx ends (syncBeforeRestart). Call before Start.
+func (s *ScheduledTaskService) SetRestartHooks(refuse func(ctx context.Context, srv *models.Server) string, sync func(ctx context.Context, srv *models.Server)) {
 	s.refuseRestart, s.startSync = refuse, sync
 }
 
@@ -99,7 +103,7 @@ func (s *ScheduledTaskService) Start(ctx context.Context) {
 				if s.leader != nil && !s.leader.IsLeader() {
 					continue
 				}
-				s.runDue(ctx)
+				s.startDue(ctx)
 			}
 		}
 	}()
@@ -181,18 +185,23 @@ func ValidTimezone(tz string) bool {
 	return err == nil
 }
 
-func (s *ScheduledTaskService) runDue(ctx context.Context) {
+// startDue claims every due task and carries them out beside the caller, one
+// goroutine per server: a restart asks the server's node, and one node that
+// does not answer held up the tasks of every other tenant. One server's tasks
+// run in order. The returned channel closes once all of them are recorded.
+func (s *ScheduledTaskService) startDue(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
 	now := time.Now().UTC()
 	due, err := s.store.ListDueScheduledTasks(now, scheduledTaskBatchLimit)
 	if err != nil {
 		logErrf("scheduled-tasks", "list due failed: %v", err)
-		return
 	}
 	if len(due) == 0 {
-		return
+		close(done)
+		return done
 	}
 
-	publishServers := false
+	claimedTasks := map[int][]models.ScheduledTask{}
 	for _, t := range due {
 		next, parseErr := ComputeNextRunIn(t.ScheduleCron, t.Timezone, now)
 		if parseErr != nil {
@@ -229,29 +238,57 @@ func (s *ScheduledTaskService) runDue(ctx context.Context) {
 			continue // another replica fired it
 		}
 
-		err := s.execute(ctx, &t)
-		status, errMsg := "ok", ""
-		var skip skipError
-		switch {
-		case errors.As(err, &skip):
-			status, errMsg = "skipped", err.Error()
-		case err != nil:
-			status, errMsg = "error", err.Error()
-		}
-		if recErr := s.store.RecordScheduledTaskRun(t.ID, now, status, errMsg); recErr != nil {
-			logErrf("scheduled-tasks", "record run for #%d failed: %v", t.ID, recErr)
-		}
-		if t.TaskType == "restart" && status == "ok" {
-			publishServers = true
-		}
+		claimedTasks[t.ServerID] = append(claimedTasks[t.ServerID], t)
 	}
 
-	if publishServers {
-		s.events.Publish(ctx, "servers.changed", nil)
+	var wg sync.WaitGroup
+	var publishServers atomic.Bool
+	for serverID, tasks := range claimedTasks {
+		free := s.running.enter(serverID)
+		wg.Go(func() {
+			if free {
+				defer s.running.leave(serverID)
+			}
+			for _, t := range tasks {
+				// Not queued behind it: a node that keeps hanging would pile
+				// them up faster than they end.
+				err := skipped("an earlier task of this server is still waiting for its node")
+				if free {
+					err = s.execute(ctx, &t)
+				}
+				if s.record(t.ID, now, err) && t.TaskType == "restart" {
+					publishServers.Store(true)
+				}
+			}
+		})
 	}
-	// Always publish a tasks-changed event so panels watching a Scheduled
-	// sub-tab refresh status/last-run/next-run without polling.
-	s.events.Publish(ctx, "scheduled_tasks.changed", nil)
+	go func() {
+		defer close(done)
+		wg.Wait()
+		if publishServers.Load() {
+			s.events.Publish(ctx, "servers.changed", nil)
+		}
+		// Always publish a tasks-changed event so panels watching a Scheduled
+		// sub-tab refresh status/last-run/next-run without polling.
+		s.events.Publish(ctx, "scheduled_tasks.changed", nil)
+	}()
+	return done
+}
+
+// record stores how a firing ended and reports whether it was carried out.
+func (s *ScheduledTaskService) record(taskID int, now time.Time, err error) bool {
+	status, errMsg := "ok", ""
+	var skip skipError
+	switch {
+	case errors.As(err, &skip):
+		status, errMsg = "skipped", err.Error()
+	case err != nil:
+		status, errMsg = "error", err.Error()
+	}
+	if recErr := s.store.RecordScheduledTaskRun(taskID, now, status, errMsg); recErr != nil {
+		logErrf("scheduled-tasks", "record run for #%d failed: %v", taskID, recErr)
+	}
+	return status == "ok"
 }
 
 func (s *ScheduledTaskService) execute(ctx context.Context, t *models.ScheduledTask) error {
@@ -330,9 +367,7 @@ func (s *ScheduledTaskService) execute(ctx context.Context, t *models.ScheduledT
 			}
 		}
 		_ = IntendOnline(ctx, s.redis, s.store, srv.ID, srv.UUID)
-		if s.startSync != nil {
-			s.startSync(srv)
-		}
+		syncBeforeRestart(ctx, s.startSync, srv)
 		_ = s.store.UpdateServerStatus(srv.ID, "restarting")
 		configPayload := map[string]interface{}{
 			"uuid": srv.UUID,

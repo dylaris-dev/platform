@@ -1181,7 +1181,7 @@ func (h *NodeHandler) GetOrphanFileContent(w http.ResponseWriter, r *http.Reques
 	}
 	defer h.d.GRPCRegistry.CleanupRequest(nodeID, reqID)
 
-	data, errResp, rerr := nodeops.CollectNodeFile(ch, nodeops.MaxOpenFileBytes)
+	data, errResp, rerr := nodeops.CollectNodeFile(ch, nodeops.MaxOpenFileBytes, nodeops.OpenFileTimeout)
 	if errResp != nil {
 		httpx.SendJSONError(w, errResp.Message, nodeops.NodeErrorStatus(errResp.Code))
 		return

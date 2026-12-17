@@ -128,6 +128,9 @@ func (f *schedTaskFakeStore) RecordScheduledTaskRun(id int, ranAt time.Time, sta
 	return nil
 }
 
+// runDue is one tick, waited for.
+func (s *ScheduledTaskService) runDue(ctx context.Context) { <-s.startDue(ctx) }
+
 func newSchedTestService(t *testing.T, fs *schedTaskFakeStore) (*ScheduledTaskService, func()) {
 	t.Helper()
 	rdb := newQueueTestRedis(t)
@@ -897,7 +900,7 @@ func TestRunDue_RestartTask_PreparesLikeThePanel(t *testing.T) {
 			synced := 0
 			svc.SetRestartHooks(
 				func(context.Context, *models.Server) string { return refusal },
-				func(srv *models.Server) {
+				func(_ context.Context, srv *models.Server) {
 					if n := svc.redis.Exists(ctx, "dylaris:node:node-tok-5:cmds").Val(); srv.ID == 1 && n == 0 {
 						synced++
 					}

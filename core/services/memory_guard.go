@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dylaris-core/models"
@@ -86,7 +88,9 @@ type MemoryGuardService struct {
 	events *SystemEventsPublisher
 	leader leader.Election
 	// startSync is ScheduledTaskService's: what a restart writes first.
-	startSync func(srv *models.Server)
+	startSync func(ctx context.Context, srv *models.Server)
+	// running: the servers whose events are being acted on.
+	running perServer[string]
 }
 
 func NewMemoryGuardService(s memoryGuardStore, r *redis.Client, q nodeCommander, ev *SystemEventsPublisher) *MemoryGuardService {
@@ -97,7 +101,9 @@ func (m *MemoryGuardService) SetLeader(l leader.Election) { m.leader = l }
 
 // SetStartSync wires the boot preparation of the panel's restart into the
 // guard's. Call before Start.
-func (m *MemoryGuardService) SetStartSync(sync func(srv *models.Server)) { m.startSync = sync }
+func (m *MemoryGuardService) SetStartSync(sync func(ctx context.Context, srv *models.Server)) {
+	m.startSync = sync
+}
 
 // Start drains the event lists every 5 seconds on the leader. Leader-only
 // because a drain is a read-and-delete: two Cores would split one server's
@@ -114,43 +120,65 @@ func (m *MemoryGuardService) Start(ctx context.Context) {
 				if m.leader != nil && !m.leader.IsLeader() {
 					continue
 				}
-				if m.scan(ctx) {
-					m.events.Publish(ctx, "servers.changed", nil)
-				}
+				m.startScan(ctx)
 			}
 		}
 	}()
 }
 
-// scan lands every pending event. Returns true when a server row changed.
-func (m *MemoryGuardService) scan(ctx context.Context) bool {
-	changed := false
+// startScan lands every pending event beside the caller, one goroutine per
+// server: a restart asks the server's node first, and one node that does not
+// answer must not hold back the stop that saves another server's world. A
+// server still being worked on keeps its events for a later tick, so they stay
+// in order. The returned channel yields once all have landed: whether a server
+// row changed.
+func (m *MemoryGuardService) startScan(ctx context.Context) <-chan bool {
+	// Collected first, as SCAN may name a key twice.
+	uuids := map[string]string{}
 	var cursor uint64
 	for {
 		keys, next, err := m.redis.Scan(ctx, cursor, memoryEventsPattern, 100).Result()
 		if err != nil {
-			return changed
+			break
 		}
 		for _, key := range keys {
-			parts := strings.Split(key, ":")
-			if len(parts) != 4 {
-				continue
+			if parts := strings.Split(key, ":"); len(parts) == 4 {
+				uuids[key] = parts[2]
 			}
+		}
+		if cursor = next; cursor == 0 {
+			break
+		}
+	}
+
+	var wg sync.WaitGroup
+	var changed atomic.Bool
+	for key, uuid := range uuids {
+		if !m.running.enter(uuid) {
+			continue
+		}
+		wg.Go(func() {
+			defer m.running.leave(uuid)
 			for _, ev := range m.drain(ctx, key) {
-				acted, retry := m.handle(ctx, parts[2], ev)
+				acted, retry := m.handle(ctx, uuid, ev)
 				if acted {
-					changed = true
+					changed.Store(true)
 				}
 				if retry {
 					m.requeue(ctx, key, ev)
 				}
 			}
-		}
-		cursor = next
-		if cursor == 0 {
-			return changed
-		}
+		})
 	}
+	done := make(chan bool, 1)
+	go func() {
+		wg.Wait()
+		if changed.Load() {
+			m.events.Publish(ctx, "servers.changed", nil)
+		}
+		done <- changed.Load()
+	}()
+	return done
 }
 
 // drain reads and removes the list in one transaction, so an event the node
@@ -307,8 +335,8 @@ func (m *MemoryGuardService) power(ctx context.Context, srv *models.Server, acti
 		return fmt.Errorf("desired_state: %w: %w", errPowerNotLanded, err)
 	}
 	PublishDesiredState(ctx, m.redis, srv.UUID, desired)
-	if action == models.MemoryGuardRestart && m.startSync != nil {
-		m.startSync(srv)
+	if action == models.MemoryGuardRestart {
+		syncBeforeRestart(ctx, m.startSync, srv)
 	}
 	if err := m.store.UpdateServerStatus(srv.ID, status); err != nil {
 		log.Printf("memory guard: status for %s: %v", srv.UUID, err)

@@ -246,7 +246,7 @@ func TestRconSetConfig_PasswordBranching(t *testing.T) {
 	t.Run("enabled=true with an existing stored password and regenerate=false keeps it", func(t *testing.T) {
 		fs := &rconConfigFakeStore{
 			server:       &models.Server{ID: 1, OwnerName: "alice", ActiveSubServer: "server"},
-			rconEnabled:  true,
+			rconEnabled:  false,
 			rconPassword: "existing-secret",
 		}
 		h := newRconConfigHandler(fs)
@@ -287,7 +287,7 @@ func TestRconSetConfig_PasswordBranching(t *testing.T) {
 	})
 
 	t.Run("disabling with no password and no regenerate leaves password empty", func(t *testing.T) {
-		fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice"}}
+		fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice"}, rconEnabled: true}
 		h := newRconConfigHandler(fs)
 		rec := httptest.NewRecorder()
 		h.SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": false, "port": 25575}))
@@ -322,7 +322,7 @@ func TestRconSetConfig_PasswordBranching(t *testing.T) {
 }
 
 func TestRconSetConfig_PersistFailure(t *testing.T) {
-	fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice"}, setRconErr: errors.New("db down")}
+	fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice"}, rconEnabled: true, setRconErr: errors.New("db down")}
 	h := newRconConfigHandler(fs)
 	rec := httptest.NewRecorder()
 	h.SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": false, "port": 25575}))
@@ -400,7 +400,7 @@ func TestRconSetConfig_EnableRequiresActiveSubServer(t *testing.T) {
 // Disabling a not-yet-installed server records the DB flag without a props-write
 // (there is no file to touch and nothing is listening).
 func TestRconSetConfig_DisableSkipsPropsWhenNoSubServer(t *testing.T) {
-	fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice", ActiveSubServer: ""}}
+	fs := &rconConfigFakeStore{server: &models.Server{ID: 1, OwnerName: "alice", ActiveSubServer: ""}, rconEnabled: true}
 	h := newRconConfigHandler(fs)
 	rec := httptest.NewRecorder()
 	h.SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": false, "port": 25575}))
@@ -442,6 +442,7 @@ func TestRconSetConfig_RestartRequired(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			fs := &rconConfigFakeStore{
 				server:       &models.Server{ID: 1, OwnerName: "alice", UUID: "srv-uuid", NodeID: 7, ActiveSubServer: c.activeSubServer},
+				rconEnabled:  !c.enabled,
 				rconPassword: "kept-secret",
 			}
 			h := newRconConfigHandler(fs)
@@ -580,6 +581,22 @@ func TestRconSetConfig_UnchangedValuesTouchOnlyTheFilter(t *testing.T) {
 		if resp := decodeRconConfigResp(t, rec); !fs.logFilter || !resp.HideLogNoise || resp.RestartRequired != pending {
 			t.Errorf("filter=%v, response %+v, want the filter on and restartRequired=%v", fs.logFilter, resp, pending)
 		}
+	}
+}
+
+// The column's default is port 0, which the panel shows and sends back as 25575.
+func TestRconSetConfig_FilterOnAServerThatNeverHadRcon(t *testing.T) {
+	fs := &rconConfigFakeStore{
+		server:        &models.Server{ID: 1, UUID: "srv-uuid", NodeID: 7, ActiveSubServer: "survival"},
+		applyPropsErr: errors.New("node offline"),
+	}
+	rec := httptest.NewRecorder()
+	newRconConfigHandler(fs).SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": false, "port": 25575, "hideLogNoise": true}))
+	if rec.Code != http.StatusOK || !fs.logFilter {
+		t.Fatalf("status %d, filter %v, want it saved without the node: %s", rec.Code, fs.logFilter, rec.Body.String())
+	}
+	if len(fs.applyPropsCalls) != 0 || len(fs.setRconCalls) != 0 || len(fs.setNeedsRestartCalls) != 0 {
+		t.Errorf("props=%+v db=%+v flag=%+v, want none of them written", fs.applyPropsCalls, fs.setRconCalls, fs.setNeedsRestartCalls)
 	}
 }
 

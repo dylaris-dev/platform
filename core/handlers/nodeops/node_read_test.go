@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	pb "dylaris-proto/node"
 )
@@ -29,10 +30,10 @@ func chunkStream(sizes ...int) <-chan *pb.NodeMessage {
 // Opening a file collected all of it in Core's memory with no limit: one user
 // with read access opening a multi-gigabyte file took Core down for everyone.
 func TestOpeningAFileStopsAtTheLimit(t *testing.T) {
-	if data, _, err := CollectNodeFile(chunkStream(4, 4), 10); err != nil || len(data) != 8 {
+	if data, _, err := CollectNodeFile(chunkStream(4, 4), 10, time.Second); err != nil || len(data) != 8 {
 		t.Fatalf("a file under the limit: %d bytes, err %v", len(data), err)
 	}
-	if _, _, err := CollectNodeFile(chunkStream(6, 6), 10); !errors.Is(err, ErrFileTooLargeToOpen) {
+	if _, _, err := CollectNodeFile(chunkStream(6, 6), 10, time.Second); !errors.Is(err, ErrFileTooLargeToOpen) {
 		t.Fatalf("a file over the limit: err %v, want ErrFileTooLargeToOpen", err)
 	}
 }
@@ -55,7 +56,7 @@ func TestANodesErrorCodeIsNotPassedThroughBlindly(t *testing.T) {
 func TestAFileCutShortIsNotOpenedAsTheWholeFile(t *testing.T) {
 	ch := partialStream(4, 4)
 	close(ch)
-	if _, _, err := CollectNodeFile(ch, 100); !errors.Is(err, ErrTransferIncomplete) {
+	if _, _, err := CollectNodeFile(ch, 100, time.Second); !errors.Is(err, ErrTransferIncomplete) {
 		t.Fatalf("err %v, want ErrTransferIncomplete", err)
 	}
 	if ReadErrStatus(ErrTransferIncomplete) != http.StatusBadGateway {

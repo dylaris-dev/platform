@@ -101,6 +101,9 @@ func newMemGuardTest(t *testing.T, action, status string) (*MemoryGuardService, 
 	return NewMemoryGuardService(st, rdb, q, nil), st, q, rdb
 }
 
+// scan is one tick, waited for.
+func (m *MemoryGuardService) scan(ctx context.Context) bool { return <-m.startScan(ctx) }
+
 func pushMemEvent(t *testing.T, rdb *redis.Client, ev memoryEvent) {
 	t.Helper()
 	b, _ := json.Marshal(ev)
@@ -374,7 +377,7 @@ func TestMemoryGuardRestartPreparesLikeThePanel(t *testing.T) {
 			m, st, q, rdb := newMemGuardTest(t, action, "online")
 			st.srv.Memory, st.srv.Timezone = 4096, "Europe/Berlin"
 			synced := 0
-			m.SetStartSync(func(*models.Server) { synced++ })
+			m.SetStartSync(func(context.Context, *models.Server) { synced++ })
 			pushMemEvent(t, rdb, memoryEvent{Event: MemoryEventCritical, At: 100, UsedMB: 4400, LimitMB: 4500})
 			m.scan(context.Background())
 			if synced != want {

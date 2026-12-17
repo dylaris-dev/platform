@@ -1809,13 +1809,18 @@ func takePowerLock(ctx context.Context, rdb *redis.Client, uuid string) bool {
 
 // SyncForStart writes what a server reads only at boot, for every path that
 // starts or restarts one: the power endpoint here, and the scheduled restart and
-// the memory guard's through the hooks main wires.
-func (h *ServerHandler) SyncForStart(srv *models.Server) {
+// the memory guard's through the hooks main wires. Those two go on without it
+// when the node does not answer, which ends ctx: what is left then belongs to
+// the next start.
+func (h *ServerHandler) SyncForStart(ctx context.Context, srv *models.Server) {
 	// MC reads server.properties at boot and nowhere else, so this is the
 	// one moment the stored RCON config can be made true for whichever
 	// sub-server is about to run. See rconNeedsStamping for why it can be
 	// a different one than SetConfig last wrote.
 	rconSynced := h.syncRconToSubServer(srv, srv.ActiveSubServer)
+	if ctx.Err() != nil {
+		return // and the restart flag stays: the server may have booted before the write landed
+	}
 	// The voice mod reads its config at boot too. Logged only: voice never
 	// blocks a start and never touches the RCON restart flag.
 	h.syncVoiceToSubServer(srv, srv.ActiveSubServer)
@@ -2066,7 +2071,7 @@ func (h *ServerHandler) ServerPowerHandler(w http.ResponseWriter, r *http.Reques
 		if req.Action == "start" && h.d.Redis != nil {
 			h.d.Redis.Del(r.Context(), fmt.Sprintf("dylaris:server:%s:input", srv.UUID))
 		}
-		h.SyncForStart(srv)
+		h.SyncForStart(context.WithoutCancel(r.Context()), srv)
 	case "stop", "kill":
 		newStatus = "stopping"
 		h.d.Store.UpdateServerDesiredState(srv.ID, "stopped")

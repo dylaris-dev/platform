@@ -175,6 +175,10 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "Failed to load rcon config", http.StatusInternalServerError)
 		return
 	}
+	if existingPort == 0 {
+		// Never configured. The panel shows and sends back the default.
+		existingPort = nodeops.DefaultRconPort
+	}
 	password := existingPassword
 	exposeNew := ""
 	if req.Regenerate || (req.Enabled && password == "") {
@@ -191,9 +195,6 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 	port := req.Port
 	if port == 0 {
 		port = existingPort
-	}
-	if port == 0 {
-		port = nodeops.DefaultRconPort
 	}
 
 	// Enabling RCON is only meaningful once the server has an installed,

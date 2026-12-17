@@ -15,6 +15,10 @@ import (
 // sub-server directory (the node joins it onto <storage>/<uuid>/<sub>/).
 const ServerPropertiesName = "server.properties"
 
+// nodeFileReadTimeout bounds a whole ReadNodeFileString: a file of a few KB,
+// after at most 20 s of waiting for one of the node's download slots.
+var nodeFileReadTimeout = 30 * time.Second
+
 // ReadNodeFileString reads a whole (small) file from the node over the gRPC
 // file API and returns its content. found=false with a nil error means the node
 // reported the file does not exist (code 404); any other failure is a real
@@ -36,7 +40,7 @@ func ReadNodeFileString(reg *nodegrpc.Registry, nodeID int, serverUUID, relPath 
 	defer reg.CleanupRequest(nodeID, reqID)
 
 	// server.properties is a few KB; the bound only stops a path that is not.
-	data, errResp, rerr := CollectNodeFile(ch, 1<<20)
+	data, errResp, rerr := CollectNodeFile(ch, 1<<20, nodeFileReadTimeout)
 	if errResp != nil {
 		if errResp.Code == 404 {
 			return "", false, nil

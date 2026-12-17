@@ -398,7 +398,7 @@ func (h *FileHandler) GetFileContentHandler(w http.ResponseWriter, r *http.Reque
 	}
 	defer h.d.GRPCRegistry.CleanupRequest(nodeID, reqID)
 
-	data, errResp, rerr := nodeops.CollectNodeFile(ch, nodeops.MaxOpenFileBytes)
+	data, errResp, rerr := nodeops.CollectNodeFile(ch, nodeops.MaxOpenFileBytes, nodeops.OpenFileTimeout)
 	if errResp != nil {
 		httpx.SendJSONError(w, errResp.Message, nodeops.NodeErrorStatus(errResp.Code))
 		return

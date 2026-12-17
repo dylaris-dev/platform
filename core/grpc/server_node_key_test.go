@@ -1112,3 +1112,22 @@ func TestARolledNodeIsAdmittedOnlyWithItsSecret(t *testing.T) {
 		t.Error("its new key was not registered")
 	}
 }
+
+// An External node that lost its key, or runs an image from before keys,
+// presents none and is admitted on its secret, so Core has to ask for it: no
+// challenge went out, and it was refused until the admission ran out.
+func TestAnAdmittedNodeWithoutAKeyIsAskedForItsSecret(t *testing.T) {
+	acl := &keyedACL{secret: rowSecret, rejected: pubOf(newKey(t))}
+	joins := &recordingJoins{admitIP: "203.0.113.7"}
+
+	for name, secret := range map[string][]byte{"no secret": nil, "a wrong secret": bytes.Repeat([]byte{0x99}, 32)} {
+		n := nodeWith(nil, secret, nil)
+		if err := dial(t, known, acl, joins, n); err == nil || n.registered || joins.consumed != 0 {
+			t.Fatalf("%s: err=%v registered=%v consumed=%d; want it refused and the admission left armed", name, err, n.registered, joins.consumed)
+		}
+	}
+	n := nodeWith(nil, rowSecret, nil)
+	if err := dial(t, known, acl, joins, n); err != nil || !n.registered || joins.consumed != 1 {
+		t.Fatalf("the admitted node: err=%v registered=%v consumed=%d, want it in", err, n.registered, joins.consumed)
+	}
+}
