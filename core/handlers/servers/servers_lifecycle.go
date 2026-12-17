@@ -720,7 +720,7 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	if h.d.Queue == nil {
-		restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+		restoreProxy, _, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
 		if !ok {
 			return
 		}
@@ -867,7 +867,7 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 
 		// Past every refusal: only an install that is going out switches
 		// forwarding off.
-		restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+		restoreProxy, proxySubs, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
 		if !ok {
 			return
 		}
@@ -886,6 +886,7 @@ func (h *ServerHandler) SetupServer(w http.ResponseWriter, r *http.Request) {
 		// written: the record a failure restores has to be the one from before
 		// this setup. srv still holds the columns recordSetup overwrote.
 		services.RememberSetupBefore(r.Context(), h.d.Redis, h.d.Store, srv, subName)
+		services.RememberSetupProxyOff(r.Context(), h.d.Redis, srv, subName, proxySubs, false)
 		// A new server defaults to real player IP forwarding. The switch goes on
 		// BEFORE the command, through the owner's own write path, and the node
 		// only writes the matching config when told it is on; a node that cannot
@@ -1237,7 +1238,7 @@ func (h *ServerHandler) ReinstallServer(w http.ResponseWriter, r *http.Request) 
 	combinedJvmFlags := strings.TrimSpace(defaultJvmFlags + " " + extraFlags)
 
 	// Past every refusal, as in setup.
-	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	restoreProxy, proxySubs, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
 	if !ok {
 		return
 	}
@@ -1273,6 +1274,7 @@ func (h *ServerHandler) ReinstallServer(w http.ResponseWriter, r *http.Request) 
 		// this record is what that report puts back (as in setup). Past the
 		// last refusal; srv still holds the columns written above.
 		services.RememberSetupBefore(r.Context(), h.d.Redis, h.d.Store, srv, subName)
+		services.RememberSetupProxyOff(r.Context(), h.d.Redis, srv, subName, proxySubs, true)
 
 		configPayload := map[string]interface{}{
 			"uuid": srv.UUID,
@@ -1536,7 +1538,7 @@ func (h *ServerHandler) SwitchSubServer(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Past every refusal.
-	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	restoreProxy, proxySubs, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
 	if !ok {
 		return
 	}
@@ -1603,7 +1605,7 @@ func (h *ServerHandler) SwitchSubServer(w http.ResponseWriter, r *http.Request) 
 	rollbackUndo := services.WriteSwitchUndo(r.Context(), h.d.Redis, srv.UUID, services.SwitchUndo{
 		Target: subName, Previous: srv.ActiveSubServer,
 		InstallerType: srv.InstallerType, MinecraftVersion: srv.MinecraftVersion, BuildNumber: srv.BuildNumber,
-		DesiredState: srv.DesiredState, At: time.Now().UnixNano(),
+		DesiredState: srv.DesiredState, At: time.Now().UnixNano(), ProxySubs: proxySubs,
 	}, undoTTL)
 
 	if h.d.Queue != nil {

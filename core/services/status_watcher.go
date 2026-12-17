@@ -23,6 +23,7 @@ type StatusWatcherService struct {
 	// activeSubSeen: servers whose node reports another active sub-server
 	// (adoptNodeActiveSubServers). Only the scan goroutine touches it.
 	activeSubSeen map[string]activeSubSighting
+	restoreProxy  ProxyForwardingRestore
 }
 
 func NewStatusWatcherService(s store.Store, r *redis.Client) *StatusWatcherService {
@@ -32,6 +33,10 @@ func NewStatusWatcherService(s store.Store, r *redis.Client) *StatusWatcherServi
 // SetLeader wires the leader-election gate. Status scan + DB writes only
 // run on the elected Core; followers idle through each tick.
 func (s *StatusWatcherService) SetLeader(l leader.Election) { s.leader = l }
+
+// SetProxyRestore wires what a refused switch or version move switches back
+// on. Call before Start.
+func (s *StatusWatcherService) SetProxyRestore(f ProxyForwardingRestore) { s.restoreProxy = f }
 
 // statusScanInterval is how often a node-reported status reaches the database
 // and the panel. It was 5 s, which was most of the wait a user saw after a stop

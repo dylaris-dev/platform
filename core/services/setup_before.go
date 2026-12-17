@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"strings"
 	"time"
 
 	"dylaris-core/models"
@@ -47,6 +48,11 @@ type setupBefore struct {
 	// report, which is applied only to the setup it answers
 	// (consumeSetupFailures).
 	At int64 `json:",omitempty"`
+	// Set when the dispatch switched real player IP forwarding off
+	// (RememberSetupProxyOff): the sub-servers known to expect the header until
+	// then, and whether it was a reinstall.
+	ProxySubs []string `json:",omitempty"`
+	Reinstall bool     `json:",omitempty"`
 }
 
 // RememberSetupBefore records srv's setup columns and target's install record
@@ -94,6 +100,35 @@ func RememberSetupMods(ctx context.Context, rdb *redis.Client, st store.Store, s
 	b.ModsKnown, b.Mods = true, mods
 	raw, err := json.Marshal(b)
 	return err == nil && rdb.Set(ctx, setupBeforeKey(srv.UUID), raw, setupBeforeTTL).Err() == nil
+}
+
+// RememberSetupProxyOff adds to the record RememberSetupBefore wrote that this
+// dispatch switched real player IP forwarding off, for the
+// failure report (proxySubAfterFailure).
+func RememberSetupProxyOff(ctx context.Context, rdb *redis.Client, srv *models.Server, target string, vouched []string, reinstall bool) {
+	if rdb == nil || srv == nil || len(vouched) == 0 {
+		return
+	}
+	b, ok := readSetupBefore(ctx, rdb, srv, target)
+	if !ok {
+		return
+	}
+	b.ProxySubs, b.Reinstall = vouched, reinstall
+	if raw, err := json.Marshal(b); err == nil {
+		rdb.Set(ctx, setupBeforeKey(srv.UUID), raw, setupBeforeTTL)
+	}
+}
+
+// proxySubAfterFailure is the sub-server a failed setup leaves Core on when its
+// software is what ran before, "" when that is not known. A setup into another
+// sub-server never touched it, and a reinstall reports a failure only once the
+// old software is back; a setup into the same one may have left it half wiped
+// unless the node says it put the files back.
+func (b setupBefore) proxySubAfterFailure(restored bool) string {
+	if restored || b.Reinstall || !strings.EqualFold(b.Active, b.Target) {
+		return b.Active
+	}
+	return ""
 }
 
 // RestoreSetupMods puts target's mod rows back as RememberSetupMods recorded

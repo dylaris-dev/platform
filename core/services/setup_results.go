@@ -34,12 +34,17 @@ type SetupResultService struct {
 	leader LeaderChecker
 	// hub carries the switch-off when a node reports it could not configure a
 	// new server for the real-IP default (see ProxyProtocol below).
-	hub proxyProtocolHub
+	hub          proxyProtocolHub
+	restoreProxy ProxyForwardingRestore
 }
 
 func NewSetupResultService(st store.Store, rdb *redis.Client, leader LeaderChecker, hub proxyProtocolHub) *SetupResultService {
 	return &SetupResultService{store: st, redis: rdb, leader: leader, hub: hub}
 }
+
+// SetProxyRestore wires what a failed setup or reinstall switches back on. Call
+// before Start.
+func (s *SetupResultService) SetProxyRestore(f ProxyForwardingRestore) { s.restoreProxy = f }
 
 // Start consumes setup reports until ctx is cancelled.
 func (s *SetupResultService) Start(ctx context.Context) {
@@ -253,8 +258,10 @@ func (s *SetupResultService) applyFailure(srv *models.Server, rep setupReport) {
 	if rep.Restored && RestoreSetupMods(context.Background(), s.redis, s.store, srv, rep.SubServer) {
 		log.Printf("setup result: server %q has its mod rows of %q back", rep.ServerUUID, rep.SubServer)
 	}
+	before, _ := readSetupBefore(context.Background(), s.redis, srv, rep.SubServer)
 	if RestoreSetupBefore(context.Background(), s.redis, s.store, srv, rep.SubServer) {
 		log.Printf("setup result: server %q is back on its previous sub-server and loader", rep.ServerUUID)
+		s.restoreProxy.run(context.Background(), srv.ID, before.proxySubAfterFailure(rep.Restored), before.ProxySubs)
 	}
 	s.notifyInstallFailed(srv, rep.SubServer, rep.Error)
 }

@@ -2,8 +2,12 @@ package servers
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
+	"slices"
+
+	"github.com/redis/go-redis/v9"
 
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/models"
@@ -57,15 +61,21 @@ func proxyAutoReconciled(st Deps, srv *models.Server) bool {
 // applyInstallProxyOff carries out the gate's switchOff (a no-op while off is
 // false). ok=false means it could not, and the install was refused with the
 // gate's 409. restore puts forwarding back for a command that never went out:
-// the software still running goes on demanding the header.
-func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server, off bool) (restore func(), ok bool) {
+// the software still running goes on demanding the header. vouched is for the
+// undo record of a command that does go out: the sub-servers known to expect
+// the header, so that a refusal or failure the node reports can switch it back
+// on (services.ProxyForwardingRestore).
+func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server, off bool) (restore func(), vouched []string, ok bool) {
 	if !off {
-		return func() {}, true
+		return func() {}, nil, true
 	}
 	ctx := context.Background()
 	// The node's answer goes first: while it stands, the reconcile would take
 	// it for the new software's and switch forwarding on again.
-	err := st.Redis.Del(ctx, services.ServerProxyReadyKey(srv.UUID)).Err()
+	ready, err := st.Redis.GetDel(ctx, services.ServerProxyReadyKey(srv.UUID)).Result()
+	if errors.Is(err, redis.Nil) {
+		err = nil
+	}
 	var subs []string
 	if err == nil {
 		subs, err = st.Redis.SMembers(ctx, services.ProxyProtocolSubsKey(srv.UUID)).Result()
@@ -76,9 +86,17 @@ func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server, of
 	if err != nil {
 		log.Printf("proxy-protocol auto: server %d: could not switch off: %v", srv.ID, err)
 		refuseInstallWhileProxyOn(w)
-		return nil, false
+		return nil, nil, false
 	}
 	srv.ProxyProtocol = false
+	// What the running software answered last overrules the older record.
+	switch {
+	case ready == "0":
+	case ready == "1" && !slices.Contains(subs, srv.ActiveSubServer):
+		vouched = append([]string{srv.ActiveSubServer}, subs...)
+	default:
+		vouched = subs
+	}
 	return func() {
 		if err := services.ApplyServerProxyProtocol(ctx, st.Store, st.Redis, st.Gateway, srv.ID, srv.UUID, true); err != nil {
 			log.Printf("proxy-protocol auto: server %d: could not switch back on: %v", srv.ID, err)
@@ -90,7 +108,7 @@ func applyInstallProxyOff(w http.ResponseWriter, st Deps, srv *models.Server, of
 				log.Printf("proxy-protocol auto: server %d: recording %s: %v", srv.ID, sub, err)
 			}
 		}
-	}, true
+	}, vouched, true
 }
 
 func refuseInstallWhileProxyOn(w http.ResponseWriter) {

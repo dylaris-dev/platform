@@ -67,6 +67,9 @@ type SwitchUndo struct {
 	// it a refusal fell back to the node's previous sub-server and was put
 	// back over an install into the same target.
 	Overtaken bool `json:"overtaken,omitempty"`
+	// Set when the switch turned real player IP forwarding off: the
+	// sub-servers known to expect the header until then.
+	ProxySubs []string `json:"proxySubs,omitempty"`
 }
 
 // ChainSwitchUndo is the record to write for a switch from next.Previous when
@@ -87,6 +90,9 @@ func ChainSwitchUndo(ctx context.Context, rdb *redis.Client, serverUUID string, 
 	}
 	next.Previous, next.PreviousDeleted, next.DesiredState = pending.Previous, pending.PreviousDeleted, pending.DesiredState
 	next.InstallerType, next.MinecraftVersion, next.BuildNumber = pending.InstallerType, pending.MinecraftVersion, pending.BuildNumber
+	if next.ProxySubs == nil {
+		next.ProxySubs = pending.ProxySubs // the pending one had switched it off already
+	}
 	return next
 }
 
@@ -341,6 +347,9 @@ func (s *StatusWatcherService) consumeSwitchSubFailures(ctx context.Context) boo
 				}
 			}
 			s.redis.Del(ctx, SwitchUndoKey(srv.UUID))
+			if matched {
+				s.restoreProxy.run(ctx, srv.ID, previous, undo.ProxySubs)
+			}
 			reason := rep.Reason
 			if reason == "" {
 				reason = "the node could not start it"

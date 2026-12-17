@@ -498,8 +498,7 @@ func main() {
 	nodeCleanup.Start()
 
 	statusWatcher := services.NewStatusWatcherService(pgStore, redisClient)
-	statusWatcher.SetLeader(coreLeader)
-	statusWatcher.Start()
+	statusWatcher.SetLeader(coreLeader) // started below, once the gateway exists
 
 	statsConsumer := services.NewStatsConsumerService(pgStore, redisClient, cfg.CoreID)
 	statsConsumer.Start()
@@ -773,9 +772,17 @@ func main() {
 
 	// Real player IP in auto mode follows what each server's status ping
 	// shows it expects (node proxy_ready.go).
-	services.StartProxyAutoReconcile(bgCtx, pgStore, redisClient, redisGateway, func(ctx context.Context) bool {
-		return appState.FeatureFlags != nil && appState.FeatureFlags.IsProxyProtocolEnabled(ctx)
-	}, coreLeader, gatewayRemote)
+	proxyPlatformOn := func(ctx context.Context) (bool, error) {
+		if appState.FeatureFlags == nil {
+			return false, errors.New("feature flags not loaded")
+		}
+		return appState.FeatureFlags.ReadProxyProtocolEnabled(ctx)
+	}
+	services.StartProxyAutoReconcile(bgCtx, pgStore, redisClient, redisGateway, proxyPlatformOn, coreLeader, gatewayRemote)
+	// And back on at once when a node refuses what switched it off.
+	proxyRestore := services.NewProxyForwardingRestore(pgStore, redisClient, redisGateway, proxyPlatformOn, gatewayRemote)
+	statusWatcher.SetProxyRestore(proxyRestore)
+	statusWatcher.Start()
 
 	// Routing migration service for batch redeployment when mode changes
 	appState.RoutingMigration = services.NewRoutingMigrationService(pgStore, appState.Queue, redisClient)
@@ -1146,7 +1153,9 @@ func main() {
 	services.NewModInstallResultService(pgStore, redisClient, coreLeader).Start(bgCtx)
 	// What an installer FOUND, as opposed to what Core told it to do. Only a
 	// backup import reports anything; see services.SetupResultService.
-	services.NewSetupResultService(pgStore, redisClient, coreLeader, redisGateway).Start(bgCtx)
+	setupResults := services.NewSetupResultService(pgStore, redisClient, coreLeader, redisGateway)
+	setupResults.SetProxyRestore(proxyRestore)
+	setupResults.Start(bgCtx)
 	// What SFTP sessions changed, into the server audit trail.
 	services.NewSFTPAuditService(pgStore, redisClient, coreLeader).Start(bgCtx)
 

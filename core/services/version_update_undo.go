@@ -64,6 +64,9 @@ type VersionUpdateUndo struct {
 	// an older Core, which did not capture it and must not delete one.
 	Install         *models.SubServerInstall `json:"install,omitempty"`
 	InstallRecorded bool                     `json:"installRecorded,omitempty"`
+	// ProxySubs is set when the move switched real player IP forwarding off:
+	// the sub-servers known to expect the header until then.
+	ProxySubs []string `json:"proxySubs,omitempty"`
 }
 
 // VersionUpdateUndoMod is one installed mod as it was before the move.
@@ -148,6 +151,8 @@ func (s *StatusWatcherService) consumeVersionUpdateFailures(ctx context.Context)
 			if srv.Status != "online" {
 				s.store.UpdateServerStatus(srv.ID, "stopped")
 			}
+			// The node reports a move only with the old version on disk.
+			s.restoreProxy.run(ctx, srv.ID, undo.SubServerName, undo.ProxySubs)
 			// The panel only showed a stopped server on its old version; the
 			// reason sat in the node's log.
 			notifyServerOwner(s.store, srv, "Version change failed",

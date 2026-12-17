@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -257,12 +258,12 @@ func TestChainedSwitchUndo(t *testing.T) {
 			if c.pending != "" {
 				rdb.Set(ctx, SwitchUndoKey("u-1"), c.pending, time.Minute)
 			}
-			if got := ChainSwitchUndo(ctx, rdb, "u-1", next); got != c.want {
+			if got := ChainSwitchUndo(ctx, rdb, "u-1", next); !reflect.DeepEqual(got, c.want) {
 				t.Errorf("got %+v, want %+v", got, c.want)
 			}
 		})
 	}
-	if got := ChainSwitchUndo(context.Background(), nil, "u-1", next); got != next {
+	if got := ChainSwitchUndo(context.Background(), nil, "u-1", next); !reflect.DeepEqual(got, next) {
 		t.Errorf("no Redis: got %+v, want %+v", got, next)
 	}
 }

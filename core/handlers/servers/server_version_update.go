@@ -519,7 +519,7 @@ func (h *ServerModsHandler) VersionUpdate(w http.ResponseWriter, r *http.Request
 	}
 
 	// Past every refusal, as in reinstall.
-	restoreProxy, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
+	restoreProxy, proxySubs, ok := applyInstallProxyOff(w, h.d, srv, proxyOff)
 	if !ok {
 		return
 	}
@@ -550,6 +550,7 @@ func (h *ServerModsHandler) VersionUpdate(w http.ResponseWriter, r *http.Request
 	prevInstall, ierr := h.d.Store.GetSubServerInstall(serverID, srv.ActiveSubServer)
 	undo := buildVersionUpdateUndo(srv, mods)
 	undo.Install, undo.InstallRecorded = prevInstall, ierr == nil
+	undo.ProxySubs = proxySubs
 	if h.d.Redis != nil {
 		if rec, merr := json.Marshal(undo); merr == nil {
 			h.d.Redis.Set(r.Context(), services.VersionUpdateUndoKey(srv.UUID), rec, time.Hour)

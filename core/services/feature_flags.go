@@ -140,6 +140,17 @@ func (f *FeatureFlags) IsAutoMoveEnabled(ctx context.Context) bool {
 // forwarding (PROXY v2 through the gateway).
 const ProxyProtocolSettingKey = "gateway.proxy_protocol_enabled"
 
+// ReadProxyProtocolEnabled is IsProxyProtocolEnabled for a caller that acts on
+// "off": a setting that could not be read is an error, not the default.
+func (f *FeatureFlags) ReadProxyProtocolEnabled(context.Context) (bool, error) {
+	v, err := f.store.GetSetting(ProxyProtocolSettingKey)
+	if SettingReadFailed(err) {
+		return false, err
+	}
+	on, _ := strconv.ParseBool(v) // never saved or unparseable is the default, off
+	return on, nil
+}
+
 // IsProxyProtocolEnabled gates the per-server and per-route real-IP switches.
 // Default = false: the switches stay hidden and refused until every gateway
 // piece that carries the address has been deployed.

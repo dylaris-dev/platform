@@ -42,6 +42,47 @@ func proxyAutoWant(ready string, platformOn bool, routes, routesWithCap, routesW
 	return false, false
 }
 
+type proxyLinkState struct{ online, carries bool }
+
+// proxyLinkReader reads what a route's link reports, each link once.
+func proxyLinkReader(ctx context.Context, rdb *redis.Client) func(tunnel string) (proxyLinkState, error) {
+	links := map[string]proxyLinkState{}
+	return func(tunnel string) (proxyLinkState, error) {
+		if v, ok := links[tunnel]; ok {
+			return v, nil
+		}
+		caps, online, err := linkPresence(ctx, rdb, tunnel)
+		v := proxyLinkState{online, slices.Contains(caps, "client-addr")}
+		if err == nil {
+			links[tunnel] = v
+		}
+		return v, err
+	}
+}
+
+// proxyAutoDecide is proxyAutoWant over the server's routes as Redis holds
+// them. An unreadable link changes nothing.
+func proxyAutoDecide(routes []GatewayRoute, linkOf func(string) (proxyLinkState, error), uuid, ready string, platformOn bool) (want, ok bool) {
+	n, withCap, without := 0, 0, 0
+	for _, rt := range routes {
+		if !RouteBelongsToServer(rt, uuid) {
+			continue
+		}
+		n++
+		link, err := linkOf(rt.TunnelID)
+		if err != nil {
+			return false, false
+		}
+		switch {
+		case link.carries:
+			withCap++
+		case link.online:
+			without++
+		}
+	}
+	return proxyAutoWant(ready, platformOn, n, withCap, without)
+}
+
 type proxyAutoStore interface {
 	ListProxyAutoServers() ([]store.ProxyAutoServer, error)
 	proxyProtocolStore
@@ -63,19 +104,7 @@ func ReconcileProxyAuto(ctx context.Context, st proxyAutoStore, rdb *redis.Clien
 		log.Printf("proxy-protocol auto: routes: %v", err)
 		return
 	}
-	type linkState struct{ online, carries bool }
-	links := map[string]linkState{}
-	linkOf := func(tunnel string) (linkState, error) {
-		if v, ok := links[tunnel]; ok {
-			return v, nil
-		}
-		caps, online, err := linkPresence(ctx, rdb, tunnel)
-		v := linkState{online, slices.Contains(caps, "client-addr")}
-		if err == nil {
-			links[tunnel] = v
-		}
-		return v, err
-	}
+	linkOf := proxyLinkReader(ctx, rdb)
 	for _, srv := range servers {
 		if srv.Status == "installing" || srv.Status == "stopping" {
 			// The answer is about software that is going away, and a last ping
@@ -89,28 +118,7 @@ func ReconcileProxyAuto(ctx context.Context, st proxyAutoStore, rdb *redis.Clien
 		if err != nil && err != redis.Nil {
 			continue
 		}
-		n, withCap, without, capErr := 0, 0, 0, false
-		for _, rt := range routes {
-			if !RouteBelongsToServer(rt, srv.UUID) {
-				continue
-			}
-			n++
-			link, err := linkOf(rt.TunnelID)
-			if err != nil {
-				capErr = true
-				break
-			}
-			switch {
-			case link.carries:
-				withCap++
-			case link.online:
-				without++
-			}
-		}
-		if capErr {
-			continue
-		}
-		want, ok := proxyAutoWant(ready, platformOn, n, withCap, without)
+		want, ok := proxyAutoDecide(routes, linkOf, srv.UUID, ready, platformOn)
 		if !ok || want == srv.Active {
 			continue
 		}
@@ -130,7 +138,7 @@ func ReconcileProxyAuto(ctx context.Context, st proxyAutoStore, rdb *redis.Clien
 // StartProxyAutoReconcile runs ReconcileProxyAuto every 20 s on the leader,
 // and only while the gateway mode is known and local: it reads the local routes
 // and link caps and writes through the local hub.
-func StartProxyAutoReconcile(ctx context.Context, st proxyAutoStore, rdb *redis.Client, hub proxyProtocolHub, platformOn func(context.Context) bool, l leader.Election, gatewayRemote func() (remote, known bool)) {
+func StartProxyAutoReconcile(ctx context.Context, st proxyAutoStore, rdb *redis.Client, hub proxyProtocolHub, platformOn func(context.Context) (bool, error), l leader.Election, gatewayRemote func() (remote, known bool)) {
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
@@ -146,9 +154,21 @@ func StartProxyAutoReconcile(ctx context.Context, st proxyAutoStore, rdb *redis.
 			if LocalGatewayErr(gatewayRemote) != nil {
 				continue
 			}
-			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			ReconcileProxyAuto(rctx, st, rdb, hub, platformOn(rctx))
-			cancel()
+			proxyAutoTick(ctx, st, rdb, hub, platformOn)
 		}
 	}()
+}
+
+// proxyAutoTick is one pass. A platform switch that could not be read is not
+// "off": taken as that, one failed settings read switched forwarding off for
+// every auto server, and each of them still demands the header.
+func proxyAutoTick(ctx context.Context, st proxyAutoStore, rdb *redis.Client, hub proxyProtocolHub, platformOn func(context.Context) (bool, error)) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	on, err := platformOn(ctx)
+	if err != nil {
+		log.Printf("proxy-protocol auto: platform switch unreadable, nothing changed: %v", err)
+		return
+	}
+	ReconcileProxyAuto(ctx, st, rdb, hub, on)
 }
