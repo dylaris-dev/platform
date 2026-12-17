@@ -679,6 +679,8 @@ func (h *GatewayHandler) CreateServerRoute(w http.ResponseWriter, r *http.Reques
 	// Admins are exempt. The cap is a tenant allowance, and an admin registering
 	// the platform's own routes must not be blocked by user_default - the same
 	// asymmetry resolveRouteDomain already applies to the reserved-name list.
+	// Except over the owner's own cap: the over-limit sweep cuts the owner off
+	// for holding more than that, whoever created it.
 	//
 	// The cap counts only addresses on OUR domains, matching CreateLinkRoute and
 	// the over-limit sweep. Routes on the tenant's own domains have their own,
@@ -747,6 +749,25 @@ func (h *GatewayHandler) CreateServerRoute(w http.ResponseWriter, r *http.Reques
 			}
 			if msg != "" {
 				http.Error(w, msg, http.StatusForbidden)
+				return
+			}
+		}
+	}
+
+	if reqctx.IsAdmin(r) && rg == nil {
+		limit, lerr := services.HeldRouteLimit(h.d.Store, account)
+		if lerr != nil {
+			http.Error(w, "Could not check the owner's address limit", http.StatusInternalServerError)
+			return
+		}
+		if limit != nil {
+			stats, serr := h.ownerRouteStats(account, "")
+			if serr != nil {
+				http.Error(w, "Could not count the owner's routes", http.StatusInternalServerError)
+				return
+			}
+			if services.DomainIsOurs(finalDomain, stats.bases) && services.AtOrOver(limit, int64(stats.ours)) {
+				http.Error(w, fmt.Sprintf("The server's owner already holds %d of %d addresses on our domains. Raise their address limit first.", stats.ours, *limit), http.StatusConflict)
 				return
 			}
 		}

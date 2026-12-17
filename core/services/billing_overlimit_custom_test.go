@@ -36,6 +36,21 @@ type customSweepStore struct {
 	servers     []models.Server
 	admin       bool
 	clearedNow  bool
+	adminPool   *int // an operator's admin:<id> row; nil = no row
+	adminErr    error
+}
+
+func (f *customSweepStore) GetGatewayRouteLimit(scope string) (*models.GatewayRouteLimit, error) {
+	if !strings.HasPrefix(scope, "admin:") {
+		return f.overLimitStore.GetGatewayRouteLimit(scope)
+	}
+	if f.adminErr != nil {
+		return nil, f.adminErr
+	}
+	if f.adminPool == nil {
+		return nil, sql.ErrNoRows
+	}
+	return &models.GatewayRouteLimit{Scope: scope, MaxRoutes: f.adminPool}, nil
 }
 
 func (f *customSweepStore) GetSetting(k string) (string, error) {
@@ -135,6 +150,9 @@ type sweepCase struct {
 	ours         int // route-only routes on our domains
 	oursManaged  int // managed server routes on our domains (Redis, no owner_id)
 	routePool    *int
+	noPlan       bool // an active row with neither BYON nor route-only
+	adminPool    *int // the operator's admin:<id> row
+	adminErr     error
 	clearedNow   bool // overlimit_since is gone by the time the cutoff re-reads the row
 }
 
@@ -151,6 +169,9 @@ func runSweep(t *testing.T, c sweepCase) sweepResult {
 	sink, url := newMailSink(t)
 	row := billingRow("u1", c.since, "active")
 	row.CustomDomainCapSince = c.capSince
+	if c.noPlan {
+		row.MaxNodes, row.MaxLinks = nil, nil
+	}
 	hoster := sweepHoster
 	if c.hoster != nil {
 		hoster = *c.hoster
@@ -169,6 +190,8 @@ func runSweep(t *testing.T, c sweepCase) sweepResult {
 		domainErr:   c.domainErr,
 		admin:       c.admin,
 		clearedNow:  c.clearedNow,
+		adminPool:   c.adminPool,
+		adminErr:    c.adminErr,
 		servers:     []models.Server{{ID: 1, UUID: "srv-1", Status: "stopped", DesiredState: "stopped"}},
 	}
 	if c.setting != "" {
@@ -472,5 +495,71 @@ func TestOverLimitSweepCountsManagedAddressesAgainstThePool(t *testing.T) {
 				t.Fatalf("cutoff = %v, want %v", r.cutoff, tc.wantCutoff)
 			}
 		})
+	}
+}
+
+// An owner of a platform server needs no plan, so their server addresses are
+// never "no active plan". Only route-only addresses are.
+func TestOverLimitSweepLeavesPlatformServerOwnersWithoutAPlanAlone(t *testing.T) {
+	pool := func(n int) *int { return &n }
+	stale := time.Now().Add(-OverLimitGrace - time.Hour)
+	for _, tc := range []struct {
+		name       string
+		c          sweepCase
+		wantStamp  string
+		wantCutoff bool
+	}{
+		{"one server address", sweepCase{oursManaged: 1}, "", false},
+		{"stamped by an earlier pass: cleared, not cut off", sweepCase{oursManaged: 1, since: &stale}, "clear", false},
+		{"a cancellation's pool of 0 is no plan too", sweepCase{oursManaged: 1, routePool: pool(0)}, "", false},
+		{"a route-only address is still over", sweepCase{oursManaged: 1, ours: 1}, "set", false},
+		{"a route-only address over a pool of 0 is cut off", sweepCase{ours: 1, routePool: pool(0), since: &stale}, "", true},
+		{"an operator's own ceiling still counts", sweepCase{oursManaged: 3, adminPool: pool(2)}, "set", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.c.storeEnabled, tc.c.noPlan = true, true
+			r := runSweep(t, tc.c)
+			if got := r.stamp(t); got != tc.wantStamp {
+				t.Fatalf("stamp = %q, want %q (mails %q)", got, tc.wantStamp, r.mails)
+			}
+			if r.cutoff != tc.wantCutoff {
+				t.Fatalf("cutoff = %v, want %v", r.cutoff, tc.wantCutoff)
+			}
+		})
+	}
+}
+
+// An operator's 0 is "no new addresses": the purchase decides what may stay.
+func TestOverLimitSweepReadsAnOperatorsZeroAsNoNewAddresses(t *testing.T) {
+	pool := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		name      string
+		c         sweepCase
+		wantStamp string
+	}{
+		{"within the purchase", sweepCase{adminPool: pool(0), routePool: pool(5), oursManaged: 5}, ""},
+		{"over the purchase", sweepCase{adminPool: pool(0), routePool: pool(5), oursManaged: 6}, "set"},
+		{"an unreadable operator row skips the pass", sweepCase{adminErr: errors.New("db down"), routePool: pool(1), oursManaged: 6}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.c.storeEnabled = true
+			if got := runSweep(t, tc.c).stamp(t); got != tc.wantStamp {
+				t.Fatalf("stamp = %q, want %q", got, tc.wantStamp)
+			}
+		})
+	}
+}
+
+// The no-plan wording counts route-only addresses; server addresses over an
+// operator's ceiling are named as that ceiling.
+func TestDescribeNeverCallsAServerAddressUnplanned(t *testing.T) {
+	two := int64(2)
+	u := tenantUsage{routes: 3, routeLimit: &two}
+	if got, want := u.describe(), "3 protected addresses (allowed 2)"; got != want {
+		t.Errorf("describe() = %q, want %q", got, want)
+	}
+	u.routeOnly = 1
+	if got, want := u.describe(), "0 nodes, 0 route-only locations and 1 protected addresses with no active plan and 3 protected addresses (allowed 2)"; got != want {
+		t.Errorf("describe() = %q, want %q", got, want)
 	}
 }

@@ -2,6 +2,8 @@ package servers
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"dylaris-core/handlers/nodeops"
 	"dylaris-core/handlers/reqctx"
 	"dylaris-core/models"
+	"dylaris-core/services"
 	"dylaris-core/services/beamaccess"
 
 	"github.com/gorilla/mux"
@@ -118,6 +121,21 @@ func (h *ServerHandler) AdminUpdateServerOwner(w http.ResponseWriter, r *http.Re
 	if _, err := h.d.Store.GetUserByID(req.UserID); err != nil {
 		httpx.SendJSONError(w, "User not found", 404)
 		return
+	}
+
+	// The server's addresses move with it, and the over-limit sweep would cut
+	// the new owner off for holding more than their cap.
+	if req.UserID != srv.OwnerID {
+		held, limit, err := services.ServerMoveOverRouteLimit(r.Context(), h.d.Store, h.d.Redis, srv.UUID, req.UserID)
+		if err != nil {
+			log.Printf("change owner of server %d: %v", serverID, err)
+			httpx.SendJSONError(w, "Could not check the new owner's address limit", 500)
+			return
+		}
+		if limit != nil {
+			httpx.SendJSONError(w, fmt.Sprintf("The new owner would hold %d addresses on our domains and may hold %d. Raise their address limit first.", held, *limit), http.StatusConflict)
+			return
+		}
 	}
 
 	if err := h.d.Store.UpdateServerOwner(serverID, &req.UserID); err != nil {

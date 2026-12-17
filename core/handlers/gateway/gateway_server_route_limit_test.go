@@ -93,6 +93,41 @@ func TestCreateServerRouteHonorsTheRouteLimit(t *testing.T) {
 			wantCreate: true,
 		},
 		{
+			// The over-limit sweep cuts an owner off for holding more than
+			// their own cap, so nobody may put them there.
+			name:       "an admin cannot push the owner over their own cap",
+			limits:     map[string]*models.GatewayRouteLimit{"user:" + linkRouteUserID: {MaxRoutes: routeCap(3)}},
+			existing:   3,
+			isAdmin:    true,
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name:       "an admin may fill the owner's cap",
+			limits:     map[string]*models.GatewayRouteLimit{"user:" + linkRouteUserID: {MaxRoutes: routeCap(3)}},
+			existing:   2,
+			isAdmin:    true,
+			wantStatus: http.StatusCreated,
+			wantCreate: true,
+		},
+		{
+			name: "a disabled owner's purchase still has room for an admin",
+			limits: map[string]*models.GatewayRouteLimit{
+				"admin:" + linkRouteUserID: {MaxRoutes: routeCap(0)}, "user:" + linkRouteUserID: {MaxRoutes: routeCap(3)}},
+			existing:   2,
+			isAdmin:    true,
+			wantStatus: http.StatusCreated,
+			wantCreate: true,
+		},
+		{
+			name:       "an admin adds the owner's own domain past the cap",
+			limits:     map[string]*models.GatewayRouteLimit{"user:" + linkRouteUserID: {MaxRoutes: routeCap(1)}},
+			existing:   1,
+			isAdmin:    true,
+			domain:     "survival.theirown.net",
+			wantStatus: http.StatusCreated,
+			wantCreate: true,
+		},
+		{
 			// The allowance rations OUR namespace. Nine held addresses against a
 			// cap of one is as over as it gets, and it still must not stop a
 			// domain the customer owns - that one costs the allowance nothing.
@@ -203,6 +238,7 @@ func TestAServerRouteIsTheServerOwners(t *testing.T) {
 	// An admin skipped the server lookup, so a route an admin made for a
 	// customer was filed under the admin.
 	t.Run("an admin's route is filed under the owner too", func(t *testing.T) {
+		fs.routeLimits["admin:"+linkRouteUserID] = &models.GatewayRouteLimit{MaxRoutes: routeCap(2)}
 		gw := &linkRouteFakeGateway{}
 		rec := httptest.NewRecorder()
 		newLinkRouteHandler(fs, gw, rdb).CreateServerRoute(rec, serverRouteReq("admin-1", true,

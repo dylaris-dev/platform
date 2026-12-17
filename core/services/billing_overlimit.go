@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"dylaris-core/mailer"
 	"dylaris-core/store"
 )
@@ -34,6 +36,10 @@ type tenantUsage struct {
 	linkLimit  *int64
 	routes     int64
 	routeLimit *int64
+	// routeOnly is the part of routes that only a plan can give. The rest are
+	// addresses of the tenant's servers, and a server on a platform node needs
+	// no plan, so those never read as "no active plan".
+	routeOnly int64
 	// custom is routes on the tenant's OWN domains, against the custom-domain
 	// cap. Separate from routes: those count only addresses on our domains.
 	custom      int64
@@ -54,8 +60,9 @@ func (u tenantUsage) entitledToAnything() bool {
 	return u.entitledByon || u.entitledRoute
 }
 
-func (u tenantUsage) holdsAnything() bool {
-	return u.nodes > 0 || u.links > 0 || u.routes > 0
+// holdsPlanned is whether the tenant holds anything that needs a plan.
+func (u tenantUsage) holdsPlanned() bool {
+	return u.nodes > 0 || u.links > 0 || u.routeOnly > 0
 }
 
 // over reports whether a tenant holds more than they are due.
@@ -86,7 +93,7 @@ func (u tenantUsage) over() bool {
 	if u.links > 0 && !u.entitledRoute {
 		return true
 	}
-	if u.routes > 0 && !u.entitledToAnything() {
+	if u.routeOnly > 0 && !u.entitledToAnything() {
 		return true
 	}
 	return Exceeds(u.nodeLimit, u.nodes) ||
@@ -99,12 +106,18 @@ func (u tenantUsage) over() bool {
 // log. Naming only what is wrong keeps a one-node overage from reading like a
 // total failure.
 func (u tenantUsage) describe() string {
-	if !u.entitledToAnything() && u.holdsAnything() {
+	if !u.entitledToAnything() && u.holdsPlanned() {
 		// No plan at all is one fact, not three dimensions. Listing "3 nodes
 		// (allowed 0)" would read as a cap that was lowered, when what happened
 		// is that the subscription ended.
-		return fmt.Sprintf("%d nodes, %d route-only locations and %d protected addresses with no active plan",
-			u.nodes, u.links, u.routes)
+		noPlan := fmt.Sprintf("%d nodes, %d route-only locations and %d protected addresses with no active plan",
+			u.nodes, u.links, u.routeOnly)
+		// Server addresses over a ceiling are a second problem: removing
+		// everything above would not end it.
+		if u.routes > u.routeOnly && Exceeds(u.routeLimit, u.routes) {
+			noPlan += fmt.Sprintf(" and %d protected addresses (allowed %d)", u.routes, *u.routeLimit)
+		}
+		return noPlan
 	}
 	var parts []string
 	// A kind whose entitlement lapsed while another one is still paid. Named as
@@ -196,21 +209,13 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 	}
 	u.links = int64(kits)
 
-	// The address pool lives in gateway_route_limits under the per-user scope,
-	// which is what a purchase writes, with an operator's ceiling over it under
-	// admin:<id>. Only those are read here: the user_default and global
-	// fallbacks are the PLATFORM's baseline, and cutting a tenant off for
-	// exceeding a number nobody sold them would be wrong.
-	for _, scope := range []string{"admin:" + userID, "user:" + userID} {
-		l, lerr := s.store.GetGatewayRouteLimit(scope)
-		if lerr != nil || l == nil {
-			continue
-		}
-		if l.MaxRoutes != nil {
-			n := int64(*l.MaxRoutes)
-			u.routeLimit = &n
-		}
-		break
+	if u.routeLimit, err = HeldRouteLimit(s.store, userID); err != nil {
+		return u, err
+	}
+	// A purchased pool of 0 with no plan is what a cancellation pushes, so it is
+	// the no-plan question again and not a cap on their servers' addresses.
+	if u.routeLimit != nil && *u.routeLimit == 0 && !u.entitledToAnything() {
+		u.routeLimit = nil
 	}
 	// Routes live in Redis, not the database - they are gateway data plane state.
 	// With no Redis there is no route plane, so there is nothing to be over.
@@ -223,11 +228,11 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 		raw, herr := s.store.GetSetting(HosterDomainsSettingKey)
 		bases := HosterBaseDomains(raw)
 		routes := GetRoutesFromRedis(ctx, s.redis)
-		ours, custom, err := ownerRouteCounts(s.store, routes, userID, bases)
+		ours, routeOnly, custom, err := ownerRouteCounts(s.store, routes, userID, bases)
 		if err != nil {
 			return u, err
 		}
-		u.routes = ours
+		u.routes, u.routeOnly = ours, routeOnly
 		// Routes on their OWN domains, against the cap the create paths enforce,
 		// ONLY for a tenant whose managed plan ended (the store removed its
 		// unlimited row, so the cheaper plan's cap answers). Nobody else is
@@ -263,19 +268,85 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 	return u, nil
 }
 
+// HeldRouteLimit is the cap the addresses a tenant already HOLDS are judged
+// against, nil for none.
+//
+// The address pool lives in gateway_route_limits under the per-user scope,
+// which is what a purchase writes, with an operator's ceiling over it under
+// admin:<id>. Only those are read here: the user_default and global fallbacks
+// are the PLATFORM's baseline, and cutting a tenant off for exceeding a number
+// nobody sold them would be wrong.
+//
+// An operator's 0 is the "disabled" mode, which stops NEW addresses at the
+// create doors. It says nothing about the ones the tenant was allowed to
+// create, so the purchase answers for those.
+func HeldRouteLimit(st store.Store, userID string) (*int64, error) {
+	for _, scope := range []string{"admin:" + userID, "user:" + userID} {
+		l, err := st.GetGatewayRouteLimit(scope)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("route limit %s: %w", scope, err)
+		}
+		if err != nil || l == nil {
+			continue
+		}
+		if l.MaxRoutes == nil {
+			return nil, nil
+		}
+		n := int64(*l.MaxRoutes)
+		if n == 0 && strings.HasPrefix(scope, "admin:") {
+			continue
+		}
+		return &n, nil
+	}
+	return nil, nil
+}
+
+// ServerMoveOverRouteLimit reports how many addresses on our domains userID
+// would hold after taking over the server, and the cap if that is over it (nil
+// if it is not). A server without such addresses is never over.
+func ServerMoveOverRouteLimit(ctx context.Context, st store.Store, rdb *redis.Client, serverUUID, userID string) (held int64, limit *int64, err error) {
+	if rdb == nil {
+		return 0, nil, nil
+	}
+	if limit, err = HeldRouteLimit(st, userID); err != nil || limit == nil {
+		return 0, nil, err
+	}
+	raw, err := st.GetSetting(HosterDomainsSettingKey)
+	if SettingReadFailed(err) {
+		return 0, nil, fmt.Errorf("hoster domains: %w", err)
+	}
+	bases := HosterBaseDomains(raw)
+	routes := GetRoutesFromRedis(ctx, rdb)
+	held, _, _, err = ownerRouteCounts(st, routes, userID, bases)
+	if err != nil {
+		return 0, nil, err
+	}
+	moved := int64(0)
+	for _, rt := range routes {
+		if !rt.CoreOwned && RouteHeldBy(rt, "", map[string]bool{serverUUID: true}) && DomainIsOurs(rt.Domain, bases) {
+			moved++
+		}
+	}
+	if moved == 0 || !Exceeds(limit, held+moved) {
+		return held + moved, nil, nil
+	}
+	return held + moved, limit, nil
+}
+
 // ownerRouteCounts counts a tenant's routes on our domains and on their own
 // exactly as the create paths do (handlers/gateway ownerRouteStats): their
 // durable route-only rows, plus the managed routes they hold through their
 // servers, which the hub publishes with no owner_id. Route-only entries are
-// CoreOwned in Redis, so nothing is counted twice.
-func ownerRouteCounts(st store.Store, routes []GatewayRoute, userID string, bases []string) (ours, custom int64, err error) {
+// CoreOwned in Redis, so nothing is counted twice. routeOnly is the part of
+// ours that comes from the route-only rows.
+func ownerRouteCounts(st store.Store, routes []GatewayRoute, userID string, bases []string) (ours, routeOnly, custom int64, err error) {
 	owned, err := OwnedServerUUIDs(st, userID)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	mine, err := st.ListCoreLinkRoutesByOwner(userID)
 	if err != nil {
-		return 0, 0, fmt.Errorf("list route-only routes of %s: %w", userID, err)
+		return 0, 0, 0, fmt.Errorf("list route-only routes of %s: %w", userID, err)
 	}
 	count := func(domain string) {
 		if DomainIsOurs(domain, bases) {
@@ -287,12 +358,13 @@ func ownerRouteCounts(st store.Store, routes []GatewayRoute, userID string, base
 	for _, rt := range mine {
 		count(rt.Domain)
 	}
+	routeOnly = ours
 	for _, rt := range routes {
 		if !rt.CoreOwned && RouteHeldBy(rt, userID, owned) {
 			count(rt.Domain)
 		}
 	}
-	return ours, custom, nil
+	return ours, routeOnly, custom, nil
 }
 
 // enforceEntitlementLimits is the over-limit half of the lifecycle: a tenant who

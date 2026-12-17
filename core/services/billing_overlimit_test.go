@@ -199,7 +199,7 @@ func TestTenantUsage_Over(t *testing.T) {
 		// was not.
 		{"no entitlement but still holding nodes", tenantUsage{entitledByon: false, entitledRoute: false, nodes: 3}, true},
 		{"no entitlement but still holding locations", tenantUsage{entitledByon: false, entitledRoute: false, links: 1}, true},
-		{"no entitlement but still holding addresses", tenantUsage{entitledByon: false, entitledRoute: false, routes: 1}, true},
+		{"no entitlement but still holding addresses", tenantUsage{entitledByon: false, entitledRoute: false, routes: 1, routeOnly: 1}, true},
 
 		// And the boundary that keeps it from being a blanket cutoff: holding
 		// nothing is not over anything, so an account that simply never bought
@@ -283,7 +283,7 @@ func TestALapsedGrantOnOneProductIsCaughtWhileTheOtherIsPaid(t *testing.T) {
 		},
 		{
 			name: "addresses with neither entitlement are over",
-			u:    tenantUsage{entitledByon: false, entitledRoute: false, routes: 3},
+			u:    tenantUsage{entitledByon: false, entitledRoute: false, routes: 3, routeOnly: 3},
 			want: true,
 			why:  "nothing is paying for the pool they came out of",
 		},

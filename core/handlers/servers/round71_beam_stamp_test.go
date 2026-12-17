@@ -25,6 +25,10 @@ type proxyStampStore struct {
 	servers []models.Server
 }
 
+func (f *proxyStampStore) GetGatewayRouteLimit(string) (*models.GatewayRouteLimit, error) {
+	return nil, nil
+}
+
 func (f *proxyStampStore) GetServerByID(id int) (*models.Server, error) {
 	for i := range f.servers {
 		if f.servers[i].ID == id {
