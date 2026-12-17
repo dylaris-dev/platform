@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 // rebalanceFakeStore embeds store.Store (nil) so it satisfies the full
 // interface at compile time; only the methods RebalanceWorker touches
-// (via pickTarget/threshold/pickCandidate) are overridden. Any other call
+// (via pickTarget/threshold/pickCandidates) are overridden. Any other call
 // would panic - no test here makes one.
 type rebalanceFakeStore struct {
 	store.Store
@@ -26,7 +27,7 @@ type rebalanceFakeStore struct {
 	allocRAM map[int]int64
 	allocCPU map[int]float64
 
-	// ListServersByNode / GetServerByID, for pickCandidate.
+	// ListServersByNode / GetServerByID, for pickCandidates.
 	serversByNode        map[int][]models.Server
 	serversByID          map[int]*models.Server
 	listServersByNodeErr error
@@ -394,9 +395,9 @@ func TestRebalanceWorker_PickTarget(t *testing.T) {
 	})
 }
 
-// --- pickCandidate() ---
+// --- pickCandidates() ---
 
-func TestRebalanceWorker_PickCandidate(t *testing.T) {
+func TestRebalanceWorker_PickCandidates(t *testing.T) {
 	t.Run("selects auto_move, unlocked, 0-player, largest-RAM server", func(t *testing.T) {
 		rdb := newQueueTestRedis(t)
 		ctx := context.Background()
@@ -420,12 +421,9 @@ func TestRebalanceWorker_PickCandidate(t *testing.T) {
 		seedPlayerStats(t, rdb, "srv-has-players", 3)
 
 		w := &RebalanceWorker{store: fs, redis: rdb}
-		got := w.pickCandidate(ctx, src)
-		if got == nil {
-			t.Fatal("expected a candidate, got nil")
-		}
-		if got.UUID != "srv-eligible-large" {
-			t.Errorf("pickCandidate = %q, want srv-eligible-large (largest RAM among eligible)", got.UUID)
+		got := w.pickCandidates(ctx, src)
+		if len(got) != 2 || got[0].UUID != "srv-eligible-large" || got[1].UUID != "srv-eligible-small" {
+			t.Errorf("pickCandidates = %+v, want the two eligible ones, largest RAM first", got)
 		}
 	})
 
@@ -437,7 +435,7 @@ func TestRebalanceWorker_PickCandidate(t *testing.T) {
 			serversByID:   map[int]*models.Server{20: {ID: 20, UUID: "srv-x", AutoMove: false}},
 		}
 		w := &RebalanceWorker{store: fs, redis: rdb}
-		if got := w.pickCandidate(context.Background(), src); got != nil {
+		if got := w.pickCandidates(context.Background(), src); got != nil {
 			t.Errorf("expected nil, got %+v", got)
 		}
 	})
@@ -447,7 +445,7 @@ func TestRebalanceWorker_PickCandidate(t *testing.T) {
 		src := &models.Node{ID: 3}
 		fs := &rebalanceFakeStore{listServersByNodeErr: errors.New("db down")}
 		w := &RebalanceWorker{store: fs, redis: rdb}
-		if got := w.pickCandidate(context.Background(), src); got != nil {
+		if got := w.pickCandidates(context.Background(), src); got != nil {
 			t.Errorf("expected nil on list error, got %+v", got)
 		}
 	})
@@ -456,7 +454,7 @@ func TestRebalanceWorker_PickCandidate(t *testing.T) {
 // Without the gateway the orchestrator refuses a proxy-bound server, so the
 // worker must not pick one: it would be picked again every tick and nothing
 // would ever move off the overloaded node.
-func TestRebalanceWorker_PickCandidateSkipsProxyBoundInDirectMode(t *testing.T) {
+func TestRebalanceWorker_PickCandidatesSkipsProxyBoundInDirectMode(t *testing.T) {
 	proxyID := 7
 	src := &models.Node{ID: 1}
 	for mode, want := range map[string]string{"ip_port": "srv-plain", "gateway": "srv-backend"} {
@@ -472,9 +470,9 @@ func TestRebalanceWorker_PickCandidateSkipsProxyBoundInDirectMode(t *testing.T) 
 				},
 			}
 			w := &RebalanceWorker{store: fs, redis: rdb}
-			got := w.pickCandidate(context.Background(), src)
-			if got == nil || got.UUID != want {
-				t.Fatalf("pickCandidate = %+v, want %s", got, want)
+			got := w.pickCandidates(context.Background(), src)
+			if len(got) == 0 || got[0].UUID != want {
+				t.Fatalf("pickCandidates = %+v, want %s first", got, want)
 			}
 		})
 	}
@@ -573,5 +571,63 @@ func TestRebalanceRefusesATargetTheMoveWouldOverload(t *testing.T) {
 	loads := map[int]float64{2: 80}
 	if got := w.pickTarget(context.Background(), srv, src, nodes, loads, nil, 85, nil); got != nil {
 		t.Fatalf("picked node %d, which the move leaves at 92%% over a threshold of 85%%", got.ID)
+	}
+}
+
+// The worker chose the largest server and the emptiest target first and checked
+// them afterwards, so one server that could not go there was chosen again every
+// tick and nothing ever left the overloaded node.
+func TestRebalanceMovesWhatCanMove(t *testing.T) {
+	pad := 0
+	big := models.Server{ID: 10, UUID: "srv-big", NodeID: 1, AutoMove: true, Memory: 3000, RAMPaddingMB: &pad}
+	bigRealIP := big
+	bigRealIP.ProxyProtocol = true
+	small := models.Server{ID: 11, UUID: "srv-small", NodeID: 1, AutoMove: true, Memory: 500, RAMPaddingMB: &pad}
+	node := func(id int, ram int64) models.Node {
+		return models.Node{ID: id, Status: "online", TotalRAMMB: ram, RAMOvercommitRatio: 1.0, LinkToken: fmt.Sprintf("link-%d", id)}
+	}
+	for _, tc := range []struct {
+		name    string
+		servers []models.Server
+		targets []models.Node
+		capable int // the node whose link carries the player address, 0 for none
+		want    MigrationRequest
+	}{
+		{"the largest fits nowhere", []models.Server{big, small}, []models.Node{node(2, 2000)}, 0, MigrationRequest{ServerID: 11, TargetNodeID: 2}},
+		{"the largest needs a link no target has", []models.Server{bigRealIP, small}, []models.Node{node(2, 9000)}, 0, MigrationRequest{ServerID: 11, TargetNodeID: 2}},
+		{"only the fuller target has the link", []models.Server{bigRealIP}, []models.Node{node(2, 9000), node(3, 9000)}, 3, MigrationRequest{ServerID: 10, TargetNodeID: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rdb := newQueueTestRedis(t)
+			ctx := context.Background()
+			fs := &rebalanceFakeStore{
+				settings:      map[string]string{"routing_mode": "gateway"},
+				allocRAM:      map[int]int64{1: 3800, 3: 100},
+				serversByNode: map[int][]models.Server{},
+				serversByID:   map[int]*models.Server{},
+			}
+			for i := range tc.servers {
+				fs.serversByNode[1] = append(fs.serversByNode[1], models.Server{ID: tc.servers[i].ID})
+				fs.serversByID[tc.servers[i].ID] = &tc.servers[i]
+			}
+			if tc.capable != 0 {
+				rdb.Set(ctx, fmt.Sprintf("online_link:link-%d", tc.capable), `{"caps":["client-addr"]}`, 0)
+			}
+			w := &RebalanceWorker{store: fs, redis: rdb, orchestrator: NewMigrationOrchestrator(fs, rdb, nil, struct{ GatewayProvider }{}, "")}
+			nodes := append([]models.Node{node(1, 4000)}, tc.targets...)
+			w.relieveNode(ctx, &nodes[0], nodes, map[int]float64{1: 95, 3: 1}, nil, 85, nil)
+
+			msgs, err := rdb.XRange(ctx, migrationStreamKey, "-", "+").Result()
+			if err != nil || len(msgs) != 1 {
+				t.Fatalf("%d moves enqueued (%v), want 1", len(msgs), err)
+			}
+			var got MigrationRequest
+			if err := json.Unmarshal([]byte(msgs[0].Values["data"].(string)), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ServerID != tc.want.ServerID || got.TargetNodeID != tc.want.TargetNodeID {
+				t.Errorf("moved server %d to node %d, want server %d to node %d", got.ServerID, got.TargetNodeID, tc.want.ServerID, tc.want.TargetNodeID)
+			}
+		})
 	}
 }

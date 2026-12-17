@@ -18,7 +18,7 @@ func TestIntegrationManualBackupRunKeepsTheSchedule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackupJob: %v", err)
 	}
-	if err := st.SetBackupJobScheduled(armed, time.Now().Add(-3*time.Hour), planned); err != nil {
+	if err := st.SetBackupJobScheduled(&models.BackupJob{ID: armed, Schedule: "every 6h", Timezone: "UTC"}, time.Now().Add(-3*time.Hour), &planned); err != nil {
 		t.Fatal(err)
 	}
 	unarmed, err := st.CreateBackupJob(&models.BackupJob{ServerID: f.server.ID, Name: uniqueName("j_"), Schedule: "every 6h", RetentionCount: 3, Enabled: true})

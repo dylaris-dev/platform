@@ -58,11 +58,14 @@ func (r *recordingJoins) RecordJoinAttempt(a JoinAttempt) error {
 	return nil
 }
 
-func (r *recordingJoins) ConsumeJoinApproval(nodeToken, peerIP, keyFingerprint string) (bool, error) {
+func (r *recordingJoins) ConsumeJoinApproval(nodeToken, peerIP, keyFingerprint string, secretProved bool) (bool, error) {
 	// One-shot, only from the address the approval was granted for, and only
 	// for its key when it names one - the properties the real store enforces
 	// in SQL.
 	if r.admitIP == "" || peerIP != r.admitIP {
+		return false, nil
+	}
+	if r.admitKey == "" && !secretProved {
 		return false, nil
 	}
 	if r.admitKey != "" && keyFingerprint != r.admitKey {

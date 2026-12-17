@@ -79,6 +79,11 @@ func (h *PlatformBackupHandler) CreateJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if h.isNodeLocal(req.StorageID) {
+		httpx.SendJSONError(w, services.ErrNodeLocalPlatformBackup.Error(), http.StatusBadRequest)
+		return
+	}
+
 	schedule := scheduleOrManual(req.Schedule)
 	tz := strings.TrimSpace(req.Timezone)
 	if tz == "" {
@@ -108,6 +113,16 @@ func (h *PlatformBackupHandler) CreateJob(w http.ResponseWriter, r *http.Request
 	}
 	job.ID = id
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "job": job})
+}
+
+// isNodeLocal reports whether id names a node-local storage. An id it cannot
+// read is left to the run, which resolves the storage again and refuses there.
+func (h *PlatformBackupHandler) isNodeLocal(id *int) bool {
+	if id == nil {
+		return false
+	}
+	bs, err := h.d.Store.GetBackupStorage(*id)
+	return err == nil && bs != nil && bs.Provider == "node-local"
 }
 
 // UpdateJob PATCH /api/platform-backups/jobs/{id}
@@ -144,6 +159,12 @@ func (h *PlatformBackupHandler) UpdateJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 	job.Selection = req.Selection
+	// Only a changed destination is refused: a job stored with one before this
+	// check must still be editable, and its runs fail with the same reason.
+	if (job.StorageID == nil || req.StorageID == nil || *job.StorageID != *req.StorageID) && h.isNodeLocal(req.StorageID) {
+		httpx.SendJSONError(w, services.ErrNodeLocalPlatformBackup.Error(), http.StatusBadRequest)
+		return
+	}
 	job.StorageID = req.StorageID
 	if req.RetentionCount != nil {
 		job.RetentionCount = *req.RetentionCount
@@ -218,6 +239,7 @@ func (h *PlatformBackupHandler) RunJob(w http.ResponseWriter, r *http.Request) {
 		status := 500
 		if errors.Is(rerr, services.ErrNoBackupPassphrase) ||
 			errors.Is(rerr, services.ErrNoBackupStorage) ||
+			errors.Is(rerr, services.ErrNodeLocalPlatformBackup) ||
 			errors.Is(rerr, models.ErrEmptyPlatformBackupSelection) ||
 			errors.Is(rerr, store.ErrPlatformRunInProgress) {
 			// A refusal by policy is the system working. Answering 500 puts it
@@ -404,6 +426,11 @@ func (h *PlatformBackupHandler) DeleteRunArchive(ctx context.Context, run *model
 	if err != nil {
 		return err
 	}
+	if bs.Provider == "node-local" {
+		// Recorded by a Core that still took node-local for a destination, which
+		// stored nothing. An error here would keep the run and its job forever.
+		return nil
+	}
 	st, err := backupstorage.Open(ctx, bs, NewBackupHandler(h.d).backupDeps())
 	if err != nil {
 		return err
@@ -463,21 +490,53 @@ func (h *PlatformBackupHandler) triggerServerBackup(ctx context.Context, serverI
 	if err != nil {
 		return "", fmt.Errorf("reading the server's backup jobs: %w", err)
 	}
-	var started []string
+	var refs []string
+	failed := false
 	for i := range jobs {
 		if !jobs[i].Enabled {
 			continue
 		}
-		runID, err := h.startBackupRunForPlatform(ctx, &jobs[i])
+		ref, err := h.startOrQueueForPlatform(ctx, &jobs[i])
 		if err != nil {
-			return "", fmt.Errorf("job %q: %w", jobs[i].Name, err)
+			// The other jobs are still started, and named beside the failure.
+			failed = true
+			ref = fmt.Sprintf("job %q: %v", jobs[i].Name, err)
 		}
-		started = append(started, fmt.Sprintf("run %d", runID))
+		refs = append(refs, ref)
 	}
-	if len(started) == 0 {
+	if len(refs) == 0 {
 		return "", errors.New("this server has no enabled backup job, so a platform run cannot cover it")
 	}
-	return strings.Join(started, ", "), nil
+	if failed {
+		return "", errors.New(strings.Join(refs, ", "))
+	}
+	return strings.Join(refs, ", "), nil
+}
+
+// startOrQueueForPlatform starts one job of a server, or hands it to the backup
+// scheduler when another job of the server is running: a server backs up one
+// job at a time, so every job after the first met that refusal. The scheduler
+// waits for the running one and then starts it. For an "every <n>h" job the
+// interval counts from that run on.
+func (h *PlatformBackupHandler) startOrQueueForPlatform(ctx context.Context, job *models.BackupJob) (string, error) {
+	runID, err := h.startBackupRunForPlatform(ctx, job)
+	if err == nil {
+		return fmt.Sprintf("run %d", runID), nil
+	}
+	if !errors.Is(err, errBackupAlreadyRunning) {
+		return "", err
+	}
+	runs, err := h.d.Store.ListBackupRuns(job.ID, 1)
+	if err != nil {
+		return "", fmt.Errorf("reading its last run: %w", err)
+	}
+	if len(runs) > 0 && runs[0].Status == "running" {
+		return fmt.Sprintf("run %d (already in progress)", runs[0].ID), nil
+	}
+	if err := h.d.Store.QueueBackupJob(job.ID, time.Now()); err != nil {
+		return "", fmt.Errorf("queueing it: %w", err)
+	}
+	return fmt.Sprintf("job %q queued", job.Name), nil
 }
 
 // startBackupRunForPlatform dispatches one server backup job through the same

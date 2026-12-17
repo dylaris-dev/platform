@@ -80,3 +80,66 @@ func TestAMovingServerSkipsItsScheduledBackup(t *testing.T) {
 		t.Fatalf("skipped %d, reason %q; want one skip naming the move", st.skipped, st.skipReason)
 	}
 }
+
+// A job with no next slot (manual, queued for one run by a platform backup, or
+// edited while the tick was working through its list) got next_run_at set to
+// the zero time, which is due forever: a backup every minute.
+func TestAJobWithoutANextSlotIsDisarmed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		quotaGB  string
+		advanced int
+		skipped  int
+	}{
+		{"dispatched", "", 1, 0},
+		{"skipped", "1", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTransferFakeStore()
+			st.quotaGB, st.usedBytes = tc.quotaGB, 2*gib
+			stale := time.Unix(1, 0)
+			st.next = &stale
+			rdb := heartbeatRedis(t, map[string]string{"node-hosting": presignedMultipartSince})
+			b := transferScheduler(st, &fakeMultipartStorage{}, rdb)
+			planned := time.Now().Add(-time.Minute)
+			if err := b.dispatch(context.Background(), models.BackupJob{ID: 10, ServerID: 100, Schedule: "manual", NextRunAt: &planned}); err != nil {
+				t.Fatalf("dispatch: %v", err)
+			}
+			if st.advanced != tc.advanced || st.skipped != tc.skipped {
+				t.Fatalf("advanced %d / skipped %d, want %d / %d", st.advanced, st.skipped, tc.advanced, tc.skipped)
+			}
+			if st.next != nil {
+				t.Errorf("next_run_at = %v, want NULL", *st.next)
+			}
+		})
+	}
+}
+
+// The tick lists the due jobs once and works through them, so a job edited
+// meanwhile is read again before it runs.
+func TestTickRunsTheJobAsItIsNow(t *testing.T) {
+	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		now  models.BackupJob
+		want int
+	}{
+		{"still due", models.BackupJob{Enabled: true, NextRunAt: &past}, 1},
+		{"switched to manual", models.BackupJob{Enabled: true}, 0},
+		{"moved to a later slot", models.BackupJob{Enabled: true, NextRunAt: &future}, 0},
+		{"disabled", models.BackupJob{NextRunAt: &past}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTransferFakeStore()
+			tc.now.ID, tc.now.ServerID, tc.now.Schedule = 10, 100, "every 1h"
+			st.jobs[10] = &tc.now
+			st.due = []models.BackupJob{{ID: 10, ServerID: 100, Schedule: "every 1h", Enabled: true, NextRunAt: &past}}
+			rdb := heartbeatRedis(t, map[string]string{"node-hosting": presignedMultipartSince})
+			b := transferScheduler(st, &fakeMultipartStorage{}, rdb)
+			b.dispatchDue(context.Background(), time.Now())
+			if got := len(dispatchedCommands(t, rdb, "node-hosting")); got != tc.want {
+				t.Errorf("%d backups dispatched, want %d", got, tc.want)
+			}
+		})
+	}
+}

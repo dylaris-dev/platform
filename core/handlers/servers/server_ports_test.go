@@ -675,3 +675,17 @@ func TestAPortFromAnotherNodeIsOnlyKeptOutsideTheGameRange(t *testing.T) {
 		t.Errorf("port clear of both: %+v, want kept as 27000 on node 7", p)
 	}
 }
+
+// The key has no TTL and the republisher only visits servers that have ports,
+// so a last port whose removal could not be published stayed open for good. The
+// next start, which builds the container, drops it.
+func TestAStartDropsThePortsOfAServerWithNone(t *testing.T) {
+	pc := newPortsCase(t)
+	ctx := context.Background()
+	key := services.ServerPortsKey("srv-1")
+	pc.rdb.Set(ctx, key, `{"v":1,"ports":[{"protocol":"tcp","hostPort":25701,"containerPort":25701}]}`, 0)
+	pc.h.syncPortsToStart(pc.fs.servers[1], "main")
+	if n := pc.rdb.Exists(ctx, key).Val(); n != 0 {
+		t.Error("the node still publishes a port the server no longer has")
+	}
+}

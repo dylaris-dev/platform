@@ -441,8 +441,21 @@ func (s *PostgresStore) ListDueBackupJobs(now time.Time) ([]models.BackupJob, er
 	return out, nil
 }
 
-func (s *PostgresStore) SetBackupJobScheduled(jobID int, lastRun, nextRun time.Time) error {
-	_, err := s.db.Exec(`UPDATE backup_jobs SET last_run_at = $1, next_run_at = $2 WHERE id = $3`, lastRun, nextRun, jobID)
+// SetBackupJobScheduled, like SetBackupJobSkipped, stores the new slot only while
+// the row still holds the schedule, zone and planned slot it was computed from.
+// Written regardless, the slot of the old schedule undid an edit made while the
+// tick was working through its list.
+func (s *PostgresStore) SetBackupJobScheduled(listed *models.BackupJob, lastRun time.Time, next *time.Time) error {
+	_, err := s.db.Exec(`UPDATE backup_jobs SET next_run_at =
+		CASE WHEN schedule = $2 AND timezone = $3 AND next_run_at IS NOT DISTINCT FROM $4::timestamptz
+			THEN $1::timestamptz ELSE next_run_at END, last_run_at = $5 WHERE id = $6`,
+		nullableTime(next), listed.Schedule, backupJobZone(listed.Timezone), nullableTime(listed.NextRunAt), lastRun, listed.ID)
+	return err
+}
+
+func (s *PostgresStore) QueueBackupJob(jobID int, at time.Time) error {
+	// LEAST ignores a NULL, so a manual job is armed for this one run.
+	_, err := s.db.Exec(`UPDATE backup_jobs SET next_run_at = LEAST(next_run_at, $1::timestamptz) WHERE id = $2`, at, jobID)
 	return err
 }
 
@@ -487,8 +500,11 @@ func (s *PostgresStore) BackupKeptByJob(serverID int) (map[int]BackupJobKept, er
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) SetBackupJobSkipped(jobID int, at time.Time, reason string, nextRun time.Time) error {
-	_, err := s.db.Exec(`UPDATE backup_jobs SET last_skip_at = $1, last_skip_reason = $2, next_run_at = $3 WHERE id = $4`, at, reason, nextRun, jobID)
+func (s *PostgresStore) SetBackupJobSkipped(listed *models.BackupJob, at time.Time, reason string, next *time.Time) error {
+	_, err := s.db.Exec(`UPDATE backup_jobs SET next_run_at =
+		CASE WHEN schedule = $2 AND timezone = $3 AND next_run_at IS NOT DISTINCT FROM $4::timestamptz
+			THEN $1::timestamptz ELSE next_run_at END, last_skip_at = $5, last_skip_reason = $6 WHERE id = $7`,
+		nullableTime(next), listed.Schedule, backupJobZone(listed.Timezone), nullableTime(listed.NextRunAt), at, reason, listed.ID)
 	return err
 }
 

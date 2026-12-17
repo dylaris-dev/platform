@@ -76,14 +76,16 @@ func (f *memGuardFakeStore) InsertServerAudit(ev *models.ServerAuditEvent) error
 
 type memGuardFakeQueue struct {
 	actions []string
+	config  interface{} // of the last command
 	sendErr error
 }
 
-func (q *memGuardFakeQueue) SendCommand(_ context.Context, _ string, action string, _ interface{}, _ interface{}) error {
+func (q *memGuardFakeQueue) SendCommand(_ context.Context, _ string, action string, config interface{}, _ interface{}) error {
 	if q.sendErr != nil {
 		return q.sendErr
 	}
 	q.actions = append(q.actions, action)
+	q.config = config
 	return nil
 }
 
@@ -361,5 +363,28 @@ func TestMemoryGuardStaleRequeuedEventIsDropped(t *testing.T) {
 	m.scan(context.Background())
 	if len(q.actions) != 0 || len(st.desired) != 0 {
 		t.Errorf("a 2 h old memory_critical still acted: commands %v, desired %v", q.actions, st.desired)
+	}
+}
+
+// The guard's restart rebuilds the container like any other, so it needs the
+// booked RAM and the settings MC reads at boot.
+func TestMemoryGuardRestartPreparesLikeThePanel(t *testing.T) {
+	for action, want := range map[string]int{"restart": 1, "stop": 0} {
+		t.Run(action, func(t *testing.T) {
+			m, st, q, rdb := newMemGuardTest(t, action, "online")
+			st.srv.Memory, st.srv.Timezone = 4096, "Europe/Berlin"
+			synced := 0
+			m.SetStartSync(func(*models.Server) { synced++ })
+			pushMemEvent(t, rdb, memoryEvent{Event: MemoryEventCritical, At: 100, UsedMB: 4400, LimitMB: 4500})
+			m.scan(context.Background())
+			if synced != want {
+				t.Errorf("settings written %d times, want %d", synced, want)
+			}
+			cfg, _ := q.config.(map[string]interface{})
+			docker, _ := cfg["docker"].(map[string]interface{})
+			if docker["ram"] != 4096 || docker["timezone"] != "Europe/Berlin" {
+				t.Errorf("config = %v, want the booked RAM and the zone", q.config)
+			}
+		})
 	}
 }

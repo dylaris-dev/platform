@@ -54,18 +54,24 @@ func (f *transferFakeStore) CreateBackupRun(r *models.BackupRun) (int, error) {
 	return 2, nil
 }
 
-func (f *transferFakeStore) SetBackupJobScheduled(int, time.Time, time.Time) error {
+func (f *transferFakeStore) ListDueBackupJobs(time.Time) ([]models.BackupJob, error) {
+	return f.due, nil
+}
+
+func (f *transferFakeStore) SetBackupJobScheduled(_ *models.BackupJob, _ time.Time, next *time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.advanced++
+	f.next = next
 	return nil
 }
 
-func (f *transferFakeStore) SetBackupJobSkipped(_ int, _ time.Time, reason string, _ time.Time) error {
+func (f *transferFakeStore) SetBackupJobSkipped(_ *models.BackupJob, _ time.Time, reason string, next *time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.skipped++
 	f.skipReason = reason
+	f.next = next
 	return nil
 }
 

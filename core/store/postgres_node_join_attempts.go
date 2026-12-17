@@ -217,7 +217,10 @@ func (s *PostgresStore) ArmNodeJoinApproval(nodeToken, fromIP, approvedBy string
 // node dials whichever answers, so a check-then-clear could admit the same
 // approval twice. The UPDATE ... RETURNING makes the clear the same act as the
 // check, and only the replica whose UPDATE matched a row gets a true.
-func (s *PostgresStore) ConsumeNodeJoinApproval(nodeToken, peerIP, keyFingerprint string) (bool, error) {
+//
+// secretProved: the caller answered for the secret the node's row holds, or the
+// row holds none. Only an admission that names no key asks for it.
+func (s *PostgresStore) ConsumeNodeJoinApproval(nodeToken, peerIP, keyFingerprint string, secretProved bool) (bool, error) {
 	var token string
 	err := s.db.QueryRow(`
 		UPDATE node_join_attempts
@@ -232,16 +235,17 @@ func (s *PostgresStore) ConsumeNodeJoinApproval(nodeToken, peerIP, keyFingerprin
 			AND approved_until IS NOT NULL AND approved_until > NOW()
 			AND (
 				-- An operator's admission: from the address it was granted for,
-				-- and for its key when it names one. Unbound ('') is the
-				-- roll-key admission and a legacy one.
+				-- and for its key when it names one. Without one ('', the
+				-- roll-key admission and one for an attempt that presented
+				-- none) the caller must have proved the node's secret.
 				(approved_from_ip <> '' AND approved_from_ip = $2
-					AND (approved_key = '' OR approved_key = $3))
+					AND ((approved_key = '' AND $4) OR approved_key = $3))
 				-- The owner's: from anywhere, for the key they named, which may
 				-- be the prefix their node logs. Never empty.
 				OR (approved_from_ip = '' AND length(approved_key) >= 16
 					AND left($3, length(approved_key)) = approved_key)
 			)
-		RETURNING node_token`, nodeToken, peerIP, keyFingerprint).Scan(&token)
+		RETURNING node_token`, nodeToken, peerIP, keyFingerprint, secretProved).Scan(&token)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}

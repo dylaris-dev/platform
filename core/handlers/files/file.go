@@ -323,6 +323,10 @@ func (h *FileHandler) GetFilesHandler(w http.ResponseWriter, r *http.Request) {
 		ServerUuid: serverUUID,
 		Payload:    &pb.NodeMessage_ListReq{ListReq: &pb.ListFilesReq{Path: pathParam}},
 	}, 30*time.Second)
+	if errors.Is(err, nodegrpc.ErrListingTooLarge) {
+		httpx.SendJSONError(w, "This folder has too many entries to list.", http.StatusUnprocessableEntity)
+		return
+	}
 	if err != nil {
 		httpx.SendJSONError(w, fmt.Sprintf("Node communication error: %v", err), http.StatusBadGateway)
 		return

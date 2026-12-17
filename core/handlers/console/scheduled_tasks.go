@@ -324,10 +324,14 @@ func (h *ScheduledTasksHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// still hold a past next_run and would fire the moment it was switched on.
 	if existing.Enabled && !nextRunChanged && (!wasEnabled || existing.NextRun == nil) {
 		next, err := services.ComputeNextRunIn(existing.ScheduleCron, existing.Timezone, time.Now().UTC())
-		if err == nil {
-			existing.NextRun = &next
-			nextRunChanged = true
+		if err != nil {
+			// One an older Core stored that can never run: the executor would
+			// only switch it off again.
+			httpx.SendJSONError(w, "Invalid cron expression", http.StatusBadRequest)
+			return
 		}
+		existing.NextRun = &next
+		nextRunChanged = true
 	}
 	if !existing.Enabled {
 		existing.NextRun = nil

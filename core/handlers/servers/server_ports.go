@@ -608,14 +608,21 @@ func (h *ServerHandler) SyncPortsAfterMove(srv *models.Server) {
 // It never blocks the start: a port it cannot keep is dropped and logged.
 func (h *ServerHandler) syncPortsToStart(srv *models.Server, subName string) {
 	ports, err := h.d.Store.ListServerPorts(srv.ID)
-	if err != nil || len(ports) == 0 {
-		if err != nil {
-			log.Printf("ports: server %d: %v", srv.ID, err)
-		}
+	if err != nil {
+		log.Printf("ports: server %d: %v", srv.ID, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if len(ports) == 0 {
+		// Still published: a last port whose removal never reached Redis would
+		// otherwise be opened again by every start, and nothing else visits the
+		// key of a server without ports.
+		if err := services.PublishServerPorts(ctx, h.d.Redis, srv.UUID, nil); err != nil {
+			log.Printf("ports: server %d: %v", srv.ID, err)
+		}
+		return
+	}
 	node, err := h.d.Store.GetNodeByID(srv.NodeID)
 	if err != nil || node == nil {
 		return

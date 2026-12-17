@@ -1807,6 +1807,51 @@ func takePowerLock(ctx context.Context, rdb *redis.Client, uuid string) bool {
 	return ok
 }
 
+// SyncForStart writes what a server reads only at boot, for every path that
+// starts or restarts one: the power endpoint here, and the scheduled restart and
+// the memory guard's through the hooks main wires.
+func (h *ServerHandler) SyncForStart(srv *models.Server) {
+	// MC reads server.properties at boot and nowhere else, so this is the
+	// one moment the stored RCON config can be made true for whichever
+	// sub-server is about to run. See rconNeedsStamping for why it can be
+	// a different one than SetConfig last wrote.
+	rconSynced := h.syncRconToSubServer(srv, srv.ActiveSubServer)
+	// The voice mod reads its config at boot too. Logged only: voice never
+	// blocks a start and never touches the RCON restart flag.
+	h.syncVoiceToSubServer(srv, srv.ActiveSubServer)
+	h.syncPortsToStart(srv, srv.ActiveSubServer)
+	// A (re)start reloads server.properties, so any pending RCON change is
+	// now live: clear the persisted "restart required" flag that keeps the
+	// panel banner up and the RCON-dependent Players tabs locked. Non-fatal
+	// - failing to clear it must not block the restart itself.
+	//
+	// Only when the stamp above actually landed: clearing it after a failed
+	// write is how the panel came to unlock the Players tabs for a server
+	// whose file never got the setting.
+	if rconSynced {
+		if err := h.d.Store.SetServerRconNeedsRestart(srv.ID, false); err != nil {
+			log.Printf("failed to clear rcon needs-restart for server %d: %v", srv.ID, err)
+		}
+	}
+}
+
+// RefuseUnattendedRestart says why a scheduled restart must not run now, "" when
+// it may: the two checks of the power endpoint that live in this package. It
+// takes the power lock, so call it last.
+func (h *ServerHandler) RefuseUnattendedRestart(ctx context.Context, srv *models.Server) string {
+	queued, err := guard.CopyQueued(ctx, h.d.Redis, h.d.GRPCRegistry, srv)
+	if err != nil {
+		return "the node did not answer, so it is not known whether a copy of this server has finished"
+	}
+	if queued {
+		return "a copy of this server is still being made"
+	}
+	if !takePowerLock(ctx, h.d.Redis, srv.UUID) {
+		return "a power action was just sent"
+	}
+	return ""
+}
+
 // ServerPowerHandler: Controls Start, Stop, Kill and Restart
 func (h *ServerHandler) ServerPowerHandler(w http.ResponseWriter, r *http.Request) {
 	if h.d.Store == nil {
@@ -2021,28 +2066,7 @@ func (h *ServerHandler) ServerPowerHandler(w http.ResponseWriter, r *http.Reques
 		if req.Action == "start" && h.d.Redis != nil {
 			h.d.Redis.Del(r.Context(), fmt.Sprintf("dylaris:server:%s:input", srv.UUID))
 		}
-		// MC reads server.properties at boot and nowhere else, so this is the
-		// one moment the stored RCON config can be made true for whichever
-		// sub-server is about to run. See rconNeedsStamping for why it can be
-		// a different one than SetConfig last wrote.
-		rconSynced := h.syncRconToSubServer(srv, srv.ActiveSubServer)
-		// The voice mod reads its config at boot too. Logged only: voice never
-		// blocks a start and never touches the RCON restart flag.
-		h.syncVoiceToSubServer(srv, srv.ActiveSubServer)
-		h.syncPortsToStart(srv, srv.ActiveSubServer)
-		// A (re)start reloads server.properties, so any pending RCON change is
-		// now live: clear the persisted "restart required" flag that keeps the
-		// panel banner up and the RCON-dependent Players tabs locked. Non-fatal
-		// - failing to clear it must not block the restart itself.
-		//
-		// Only when the stamp above actually landed: clearing it after a failed
-		// write is how the panel came to unlock the Players tabs for a server
-		// whose file never got the setting.
-		if rconSynced {
-			if err := h.d.Store.SetServerRconNeedsRestart(srv.ID, false); err != nil {
-				log.Printf("failed to clear rcon needs-restart for server %d: %v", srv.ID, err)
-			}
-		}
+		h.SyncForStart(srv)
 	case "stop", "kill":
 		newStatus = "stopping"
 		h.d.Store.UpdateServerDesiredState(srv.ID, "stopped")

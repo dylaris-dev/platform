@@ -85,6 +85,8 @@ type MemoryGuardService struct {
 	queue  nodeCommander
 	events *SystemEventsPublisher
 	leader leader.Election
+	// startSync is ScheduledTaskService's: what a restart writes first.
+	startSync func(srv *models.Server)
 }
 
 func NewMemoryGuardService(s memoryGuardStore, r *redis.Client, q nodeCommander, ev *SystemEventsPublisher) *MemoryGuardService {
@@ -92,6 +94,10 @@ func NewMemoryGuardService(s memoryGuardStore, r *redis.Client, q nodeCommander,
 }
 
 func (m *MemoryGuardService) SetLeader(l leader.Election) { m.leader = l }
+
+// SetStartSync wires the boot preparation of the panel's restart into the
+// guard's. Call before Start.
+func (m *MemoryGuardService) SetStartSync(sync func(srv *models.Server)) { m.startSync = sync }
 
 // Start drains the event lists every 5 seconds on the leader. Leader-only
 // because a drain is a read-and-delete: two Cores would split one server's
@@ -301,10 +307,17 @@ func (m *MemoryGuardService) power(ctx context.Context, srv *models.Server, acti
 		return fmt.Errorf("desired_state: %w: %w", errPowerNotLanded, err)
 	}
 	PublishDesiredState(ctx, m.redis, srv.UUID, desired)
+	if action == models.MemoryGuardRestart && m.startSync != nil {
+		m.startSync(srv)
+	}
 	if err := m.store.UpdateServerStatus(srv.ID, status); err != nil {
 		log.Printf("memory guard: status for %s: %v", srv.UUID, err)
 	}
-	return m.queue.SendCommand(ctx, node.Token, action, map[string]interface{}{"uuid": srv.UUID}, nil)
+	return m.queue.SendCommand(ctx, node.Token, action, map[string]interface{}{
+		"uuid": srv.UUID,
+		// For the rebuilt container's zone and heap, as the power endpoint sends it.
+		"docker": map[string]interface{}{"timezone": srv.Timezone, "ram": srv.Memory},
+	}, nil)
 }
 
 // once reports whether this is the first call for (uuid, what) within every.

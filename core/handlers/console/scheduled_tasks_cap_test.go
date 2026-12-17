@@ -341,3 +341,16 @@ func TestScheduledTaskUpdateWritesNextRunOnlyWhenItChanges(t *testing.T) {
 		})
 	}
 }
+
+// A task an older Core stored with a date that never comes: switching it on
+// again answered success and the executor switched it straight off.
+func TestScheduledTaskThatNeverRunsCannotBeSwitchedOn(t *testing.T) {
+	on := true
+	fs := &schedCapStore{task: &models.ScheduledTask{ID: 7, ServerID: 1, Name: "t", TaskType: "restart",
+		ScheduleCron: "0 0 30 2 *", Timezone: "UTC"}}
+	rec := httptest.NewRecorder()
+	schedCapHandler(fs).Update(rec, schedCapReq(http.MethodPatch, "/api/servers/1/scheduled-tasks/7", "owner-1", scheduledTaskRequest{Enabled: &on}))
+	if rec.Code != http.StatusBadRequest || fs.updated != nil {
+		t.Fatalf("status = %d, saved = %+v; want 400 and nothing saved: %s", rec.Code, fs.updated, rec.Body.String())
+	}
+}

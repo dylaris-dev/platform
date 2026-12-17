@@ -18,7 +18,7 @@ func TestIntegrationBackupSkipAndKept(t *testing.T) {
 	}
 
 	next := time.Now().Add(time.Hour).Truncate(time.Second)
-	if err := st.SetBackupJobSkipped(job, time.Now(), "allowance", next); err != nil {
+	if err := st.SetBackupJobSkipped(&models.BackupJob{ID: job, Schedule: "every 1h", Timezone: "UTC"}, time.Now(), "allowance", &next); err != nil {
 		t.Fatalf("SetBackupJobSkipped: %v", err)
 	}
 	got, err := st.GetBackupJob(job)

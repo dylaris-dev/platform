@@ -555,3 +555,41 @@ func TestRconSetConfig_LogFilterTogglesBothWays(t *testing.T) {
 		}
 	}
 }
+
+// The panel sends the whole config when only the console filter is flipped. It
+// rewrote server.properties, flagged a restart as pending and so locked the
+// Players tabs, and failed with 502 when the node was away.
+func TestRconSetConfig_UnchangedValuesTouchOnlyTheFilter(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		fs := &rconConfigFakeStore{
+			server:      &models.Server{ID: 1, OwnerName: "alice", UUID: "srv-uuid", NodeID: 7, ActiveSubServer: "survival"},
+			rconEnabled: true, rconPort: 25575, rconPassword: "kept-secret",
+			needsRestart:  pending,
+			applyPropsErr: errors.New("node offline"),
+		}
+		h := newRconConfigHandler(fs)
+		rec := httptest.NewRecorder()
+		h.SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": true, "port": 25575, "hideLogNoise": true}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if len(fs.applyPropsCalls) != 0 || len(fs.setRconCalls) != 0 || len(fs.setNeedsRestartCalls) != 0 {
+			t.Errorf("props=%+v db=%+v flag=%+v, want none of them written", fs.applyPropsCalls, fs.setRconCalls, fs.setNeedsRestartCalls)
+		}
+		// A restart still owed from an earlier save stays owed.
+		if resp := decodeRconConfigResp(t, rec); !fs.logFilter || !resp.HideLogNoise || resp.RestartRequired != pending {
+			t.Errorf("filter=%v, response %+v, want the filter on and restartRequired=%v", fs.logFilter, resp, pending)
+		}
+	}
+}
+
+// An unreadable config used to count as "nothing configured": enabling then
+// minted a new password over the stored one.
+func TestRconSetConfig_UnreadableConfigIsAnError(t *testing.T) {
+	fs := &rconConfigFakeStore{server: &models.Server{ID: 1, ActiveSubServer: "survival"}, getRconErr: errors.New("db down")}
+	rec := httptest.NewRecorder()
+	newRconConfigHandler(fs).SetConfig(rec, rconSetConfigReq(1, "alice", false, "u1", map[string]interface{}{"enabled": true, "port": 25575}))
+	if rec.Code != http.StatusInternalServerError || len(fs.setRconCalls) != 0 {
+		t.Errorf("status = %d, writes %+v; want 500 and none", rec.Code, fs.setRconCalls)
+	}
+}

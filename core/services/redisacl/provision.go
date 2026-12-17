@@ -2,6 +2,7 @@ package redisacl
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -82,7 +83,11 @@ func (p *Provisioner) EnsureNodeACL(ctx context.Context, token, tunnelToken stri
 }
 
 // RemoveNodeACL drops every user belonging to a node (e.g. node deleted).
-// Best-effort.
+//
+// Detached from the caller's context: it revokes a credential, and an operator
+// who closed the tab is no reason to leave it live. A DELUSER that fails is
+// logged, and the reconciler's prune retries it: a node whose row is gone or
+// holds no secret has no users there.
 //
 // The shipper users are enumerated rather than named: there is one per server
 // and this is also called on paths that no longer know the server list. Missing
@@ -90,17 +95,23 @@ func (p *Provisioner) EnsureNodeACL(ctx context.Context, token, tunnelToken stri
 // the leak the prune sweep exists to catch, and this is the cheaper place to
 // not create it.
 func (p *Provisioner) RemoveNodeACL(ctx context.Context, token string) {
-	_ = p.admin.Do(ctx, "ACL", "DELUSER", NodeUsername(token)).Err()
-	_ = p.admin.Do(ctx, "ACL", "DELUSER", LinkUsername(token)).Err()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var errs []error
+	drop := func(user string) { errs = append(errs, p.admin.Do(ctx, "ACL", "DELUSER", user).Err()) }
+	drop(NodeUsername(token))
+	drop(LinkUsername(token))
 	// Pre-split deployments had one bare "node-<token>-shipper"; harmless if absent.
-	_ = p.admin.Do(ctx, "ACL", "DELUSER", "node-"+token+"-shipper").Err()
-	if users, err := p.admin.Do(ctx, "ACL", "USERS").StringSlice(); err == nil {
-		prefix := "node-" + token + "-shipper-"
-		for _, u := range users {
-			if strings.HasPrefix(u, prefix) {
-				_ = p.admin.Do(ctx, "ACL", "DELUSER", u).Err()
-			}
+	drop("node-" + token + "-shipper")
+	users, err := p.admin.Do(ctx, "ACL", "USERS").StringSlice()
+	errs = append(errs, err)
+	for _, u := range users {
+		if strings.HasPrefix(u, "node-"+token+"-shipper-") {
+			drop(u)
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		log.Printf("redisacl: WARNING: not every Redis user of node %.8s... could be removed: %v", token, err)
 	}
 	p.SaveACL(ctx)
 }

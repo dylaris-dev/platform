@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"dylaris-core/handlers/nodeops"
 
@@ -208,6 +209,38 @@ func TestInstallTellsTheNodeWhereTheReplacedJarIs(t *testing.T) {
 			if cfg["targetDir"] != "mods" || cfg["previousFileName"] != "spark-old.jar" || cfg["previousTargetDir"] != c.want {
 				t.Errorf("payload targetDir=%v previousFileName=%v previousTargetDir=%v, want mods/spark-old.jar/%s",
 					cfg["targetDir"], cfg["previousFileName"], cfg["previousTargetDir"], c.want)
+			}
+		})
+	}
+}
+
+// A second install of a project whose first is still downloading was told to
+// replace the jar the first had not written yet, so the old jar or the late one
+// stayed beside the new one and the loader refused to start.
+func TestInstallWaitsForAnInstallInFlight(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		prev models.ServerMod
+		want int
+	}{
+		{"still downloading", models.ServerMod{Status: models.ServerModInstalling, InstalledAt: time.Now()}, http.StatusConflict},
+		{"its report was lost", models.ServerMod{Status: models.ServerModInstalling, InstalledAt: time.Now().Add(-modInstallInFlightFor)}, http.StatusOK},
+		{"installed", models.ServerMod{Status: models.ServerModInstalled, InstalledAt: time.Now()}, http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := miniredis.RunT(t)
+			rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
+			c.prev.ModrinthProjectID, c.prev.ModrinthVersionID, c.prev.FileName = "P1", "V1", "spark-old.jar"
+			fs := &installStatusFakeStore{prev: &c.prev}
+			h := &ServerModsHandler{d: testDeps(Deps{Store: fs, Redis: rdb, Queue: services.NewQueueService(rdb)})}
+			body := `{"projectId":"P1","versionId":"V1","fileName":"spark.jar","downloadUrl":"https://cdn.modrinth.com/data/P1/versions/V1/spark.jar"}`
+			rw := httptest.NewRecorder()
+			h.Install(rw, mux.SetURLVars(httptest.NewRequest(http.MethodPost, "/api/servers/7/mods", strings.NewReader(body)), map[string]string{"id": "7"}))
+			if rw.Code != c.want {
+				t.Fatalf("status = %d, want %d: %s", rw.Code, c.want, rw.Body.String())
+			}
+			if c.want == http.StatusConflict && (fs.upserted != nil || m.Exists("dylaris:node:node-token:cmds") || !strings.Contains(rw.Body.String(), "mods_installing")) {
+				t.Errorf("a refused install wrote a row or reached the node: %s", rw.Body.String())
 			}
 		})
 	}

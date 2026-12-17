@@ -71,12 +71,20 @@ func (n *NodeLocalStorage) nodeIDForServer(serverUUID string) (int, error) {
 	return srv.NodeID, nil
 }
 
-// Put is a no-op for node-local. The Node's backup_worker writes the
+// probeKeyPrefix starts every key the storage test writes (handlers/backup's
+// probeBackupStorage).
+const probeKeyPrefix = "__dylaris_probe_"
+
+// Put is a no-op for node-local and accepts nothing but the probe's object:
+// anything else would be discarded and recorded as stored. The Node's backup_worker writes the
 // archive directly to its local disk after pulling the BackupRunCommand
 // from Redis, so Core never streams bytes. This method is only called by
 // the admin TestStorage probe, which we satisfy with a synthetic OK so
 // admins still see "Connection OK" when they hit the test button.
-func (n *NodeLocalStorage) Put(_ context.Context, _ string, r io.Reader, _ int64) error {
+func (n *NodeLocalStorage) Put(_ context.Context, key string, r io.Reader, _ int64) error {
+	if !strings.HasPrefix(key, probeKeyPrefix) {
+		return fmt.Errorf("node-local storage cannot store %q: only a node writes archives there", key)
+	}
 	if r != nil {
 		// Drain so the test handler can release whatever buffer it passed.
 		io.Copy(io.Discard, r)

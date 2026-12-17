@@ -35,6 +35,7 @@ type sftpPruneFakeStore struct {
 	keys       map[string][]string
 	keysErr    error
 	owners     map[int]string
+	unpaired   map[int]bool // nodes that hold no secret
 	suspended  map[string]bool
 }
 
@@ -47,6 +48,13 @@ func (f *sftpPruneFakeStore) GetUserBilling(owner string) (*store.UserBilling, e
 		return &store.UserBilling{Status: "suspended"}, nil
 	}
 	return nil, nil
+}
+
+func (f *sftpPruneFakeStore) GetNodeSecretEnc(id int) (string, error) {
+	if f.unpaired[id] {
+		return "", nil
+	}
+	return "enc", nil
 }
 
 func (f *sftpPruneFakeStore) ListUsers() ([]models.User, error) { return f.users, nil }

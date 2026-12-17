@@ -2,11 +2,13 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"dylaris-core/models"
+	"dylaris-core/pkg/crypto"
 	"dylaris-core/services/redisacl"
 
 	"github.com/alicebob/miniredis/v2"
@@ -56,6 +58,9 @@ func (h *aclHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 type pruneStore struct {
 	first, later []models.Node
 	calls        int
+	// unpaired nodes hold no secret; secretErr fails every secret read.
+	unpaired  map[int]bool
+	secretErr error
 }
 
 func (s *pruneStore) ListNodes() ([]models.Node, error) {
@@ -65,8 +70,13 @@ func (s *pruneStore) ListNodes() ([]models.Node, error) {
 	}
 	return s.later, nil
 }
-func (s *pruneStore) GetNodeSecretEnc(int) (string, error) { return "", nil }
-func (s *pruneStore) SetNodeSecretEnc(int, string) error   { return nil }
+func (s *pruneStore) GetNodeSecretEnc(id int) (string, error) {
+	if s.secretErr != nil || s.unpaired[id] {
+		return "", s.secretErr
+	}
+	return crypto.Encrypt(crypto.DeriveKey("cs", "node-redis-secret"), make([]byte, 32))
+}
+func (s *pruneStore) SetNodeSecretEnc(int, string) error { return nil }
 func (s *pruneStore) SetNodeSecretEncIfUnchanged(int, string, string) (bool, error) {
 	return false, nil
 }
@@ -97,5 +107,69 @@ func TestACLPruneSparesANodeThatEnrolledDuringTheSweep(t *testing.T) {
 	got := strings.Join(hook.deleted, ",")
 	if got != "node-gone,node-gone-link" {
 		t.Errorf("deleted %q, want only the orphan node-gone users", got)
+	}
+}
+
+// Reset pairing clears the secret and cuts the node's Redis users. A DELUSER that
+// failed, or a login that re-created the users right after it, left the revoked
+// credential live for good: the row still exists, so its users counted as
+// expected. A row without a secret has no users to expect. A secret that cannot
+// be read says nothing about the node, so nothing is deleted then.
+func TestACLPruneRemovesTheUsersOfARevokedNode(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		secretErr error
+		want      string
+	}{
+		{"revoked", nil, "node-b,node-b-link,node-b-shipper-u1"},
+		{"secret unreadable", errors.New("db down"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mr := miniredis.RunT(t)
+			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+			hook := &aclHook{users: []string{"default", "node-a", "node-a-link", "node-b", "node-b-link", "node-b-shipper-u1"}}
+			rdb.AddHook(hook)
+			nodes := []models.Node{{ID: 1, Token: "a"}, {ID: 2, Token: "b"}}
+			st := &pruneStore{first: nodes, later: nodes, unpaired: map[int]bool{2: true}, secretErr: tc.secretErr}
+			r := &ACLReconciler{store: st, prov: redisacl.NewProvisioner(rdb), redis: rdb, clusterSecret: "cs"}
+
+			r.reconcileOnce(context.Background())
+
+			if got := strings.Join(hook.deleted, ","); got != tc.want {
+				t.Errorf("deleted %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The revocation must not depend on the operator's browser staying open.
+func TestRemoveNodeACLOutlivesItsRequest(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	hook := &aclHook{}
+	var sawCancelled bool
+	rdb.AddHook(ctxHook(func(ctx context.Context) { sawCancelled = sawCancelled || ctx.Err() != nil }))
+	rdb.AddHook(hook) // answers itself, so it goes last
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	redisacl.NewProvisioner(rdb).RemoveNodeACL(ctx, "a")
+
+	if sawCancelled || len(hook.deleted) == 0 {
+		t.Errorf("deleted %v, cancelled context reached Redis: %v", hook.deleted, sawCancelled)
+	}
+}
+
+// ctxHook shows each command's context to a test.
+type ctxHook func(context.Context)
+
+func (h ctxHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h ctxHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h ctxHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		h(ctx)
+		return next(ctx, cmd)
 	}
 }

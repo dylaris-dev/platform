@@ -134,8 +134,10 @@ type JoinAttemptRecorder interface {
 	// ConsumeJoinApproval reports whether an operator has admitted this identity
 	// FROM THIS ADDRESS and, when the admission names one, WITH THIS KEY, and
 	// closes the door behind it. Bounded because the identity in a refused
-	// attempt is self-claimed.
-	ConsumeJoinApproval(nodeToken, peerIP, keyFingerprint string) (bool, error)
+	// attempt is self-claimed. An admission that names no key admits only a
+	// caller with secretProved: it answered for the secret the row still holds,
+	// or the row holds none to answer for.
+	ConsumeJoinApproval(nodeToken, peerIP, keyFingerprint string, secretProved bool) (bool, error)
 	// ForgetJoinAttempts drops the record once the node is back, so the list is
 	// of machines that need attention rather than a history.
 	ForgetJoinAttempts(nodeToken string) error
@@ -149,14 +151,14 @@ type JoinAttemptRecorder interface {
 // wire the store without this package importing it.
 type JoinAttemptFuncs struct {
 	Record        func(a JoinAttempt) error
-	Consume       func(nodeToken, peerIP, keyFingerprint string) (bool, error)
+	Consume       func(nodeToken, peerIP, keyFingerprint string, secretProved bool) (bool, error)
 	Forget        func(nodeToken string) error
 	Authenticated func(nodeID int, peerIP string) error
 }
 
 func (f *JoinAttemptFuncs) RecordJoinAttempt(a JoinAttempt) error { return f.Record(a) }
-func (f *JoinAttemptFuncs) ConsumeJoinApproval(t, ip, key string) (bool, error) {
-	return f.Consume(t, ip, key)
+func (f *JoinAttemptFuncs) ConsumeJoinApproval(t, ip, key string, secretProved bool) (bool, error) {
+	return f.Consume(t, ip, key, secretProved)
 }
 func (f *JoinAttemptFuncs) ForgetJoinAttempts(t string) error { return f.Forget(t) }
 func (f *JoinAttemptFuncs) RecordAuthenticated(id int, ip string) error {
@@ -812,7 +814,21 @@ func (s *Server) NodeConnect(stream pb.NodeService_NodeConnectServer) error {
 				if !clusterProof {
 					admitted := false
 					if s.joins != nil {
-						ok, aerr := s.joins.ConsumeJoinApproval(node.Token, peerIPString(ctx), presentedFingerprint)
+						// Roll key arms before the node has its new key, so that
+						// admission can only name an address - and behind the warp
+						// leader every tunnelled machine has the same one. The secret
+						// survives a Roll, and a node answers the nonce with it beside
+						// its signature, so the answer says which of them this is.
+						secretProved := !hasSecret
+						if hasSecret && cr.GetResponse() != "" {
+							ok, verr := s.acl.VerifyChallenge(ctx, node.ID, nonce, cr.GetResponse())
+							if verr != nil {
+								sendFail("acl state error")
+								return fmt.Errorf("acl: checking the secret of node %d: %w", node.ID, verr)
+							}
+							secretProved = ok
+						}
+						ok, aerr := s.joins.ConsumeJoinApproval(node.Token, peerIPString(ctx), presentedFingerprint, secretProved)
 						if aerr != nil {
 							sendFail("admission check failed")
 							return fmt.Errorf("acl: node %d admission check failed: %w", node.ID, aerr)

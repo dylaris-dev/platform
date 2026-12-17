@@ -9,6 +9,8 @@ import (
 	"time"
 
 	pb "dylaris-proto/node"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // NodeConnection represents an active gRPC stream to a single Node.
@@ -171,6 +173,17 @@ func (r *Registry) IsConnected(nodeID int) bool {
 // reach the node, which may still carry it out.
 var ErrResponseTimeout = errors.New("timeout waiting for response")
 
+// ErrListingTooLarge is SendRequest giving up on a paged listing past the two
+// limits below. The node agent of a customer's machine is the customer's, and a
+// listing without an end was joined in the memory every tenant shares.
+var ErrListingTooLarge = errors.New("this folder has too many entries to list")
+
+// The entry count bounds what small entries cost decoded, the bytes long names.
+const (
+	maxListingEntries = 200_000
+	maxListingBytes   = 32 << 20
+)
+
 // SendRequest sends a message over the gRPC stream and waits for a response
 // matching the same request_id. Returns error on timeout or if Node is not connected.
 //
@@ -209,6 +222,7 @@ func (r *Registry) SendRequest(nodeID int, msg *pb.NodeMessage, timeout time.Dur
 
 	deadline := time.After(timeout)
 	var parts []*pb.FileInfo
+	size := 0
 	for {
 		select {
 		case resp, ok := <-ch:
@@ -223,6 +237,10 @@ func (r *Registry) SendRequest(nodeID int, msg *pb.NodeMessage, timeout time.Dur
 				return resp, nil
 			}
 			parts = append(parts, list.Files...)
+			size += proto.Size(list)
+			if len(parts) > maxListingEntries || size > maxListingBytes {
+				return nil, fmt.Errorf("node %d: %w", nodeID, ErrListingTooLarge)
+			}
 		case <-deadline:
 			return nil, fmt.Errorf("%w from node %d (request %s)", ErrResponseTimeout, nodeID, msg.RequestId)
 		}

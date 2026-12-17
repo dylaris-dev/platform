@@ -714,7 +714,7 @@ func TestAClusterProofNeverRePairsACustomersNode(t *testing.T) {
 	t.Run("an admission armed in the panel still re-pairs it", func(t *testing.T) {
 		fresh := newKey(t)
 		acl := &keyedACL{secret: rowSecret, rejected: pubOf(legit)}
-		joins := &recordingJoins{admitIP: "203.0.113.7"}
+		joins := &recordingJoins{admitIP: "203.0.113.7", admitKey: nodeauth.KeyFingerprint(pubOf(fresh))}
 		n := nodeWith(pubOf(fresh), nil, fresh)
 		if err := dial(t, customer, acl, joins, n); err != nil {
 			t.Fatalf("refused: %v", err)
@@ -878,7 +878,7 @@ func TestAClusterProofNeverRePairsAnExternalNode(t *testing.T) {
 	t.Run("an admission armed in the panel still re-pairs it", func(t *testing.T) {
 		fresh := newKey(t)
 		acl := &keyedACL{secret: rowSecret, rejected: pubOf(legit)}
-		joins := &recordingJoins{admitIP: "203.0.113.7"}
+		joins := &recordingJoins{admitIP: "203.0.113.7", admitKey: nodeauth.KeyFingerprint(pubOf(fresh))}
 		if err := dial(t, external, acl, joins, nodeWith(pubOf(fresh), nil, fresh)); err != nil {
 			t.Fatalf("refused: %v", err)
 		}
@@ -1079,5 +1079,36 @@ func TestARevokedLoginEndsItsLiveStream(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Roll key arms an admission for the node's last address, which for a machine
+// behind the warp leader is the address of every other one too. The node's new
+// key is not known then, but its secret is kept: the caller that answers for it
+// is the node, and one that cannot is refused and leaves the admission armed.
+func TestARolledNodeIsAdmittedOnlyWithItsSecret(t *testing.T) {
+	old, stranger, mine := newKey(t), newKey(t), newKey(t)
+	acl := &keyedACL{secret: rowSecret, rejected: pubOf(old)}
+	joins := &recordingJoins{admitIP: "203.0.113.7"}
+
+	for _, secret := range [][]byte{nil, bytes.Repeat([]byte{0x99}, 32)} {
+		n := nodeWith(pubOf(stranger), secret, stranger)
+		if err := dial(t, known, acl, joins, n); err == nil || n.registered || len(acl.stored) != 0 {
+			t.Fatalf("a stranger at the node's address: err=%v registered=%v keys stored=%d; want it refused",
+				err, n.registered, len(acl.stored))
+		}
+		if res := n.result(); res.GetNodeSecret() != "" {
+			t.Fatal("the stranger was handed the node's secret")
+		}
+	}
+	if joins.consumed != 0 || len(joins.recorded) != 2 {
+		t.Fatalf("consumed=%d recorded=%d, want the admission left armed and both refusals listed", joins.consumed, len(joins.recorded))
+	}
+
+	if err := dial(t, known, acl, joins, nodeWith(pubOf(mine), rowSecret, mine)); err != nil {
+		t.Fatalf("the rolled node itself was refused: %v", err)
+	}
+	if !bytes.Equal(acl.key, pubOf(mine)) {
+		t.Error("its new key was not registered")
 	}
 }

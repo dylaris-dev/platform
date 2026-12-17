@@ -496,3 +496,29 @@ func TestPlatformBackupLeavesNoSpoolBehind(t *testing.T) {
 }
 
 func (*fakeRunnerStore) GetUserStoragePrefs(string) (*int, *int, error) { return nil, nil, nil }
+
+// A node-local destination stores nothing for a platform bundle: its Put only
+// drains the reader. The run was recorded as a success with a real size, and
+// retention pruned older good bundles for it.
+func TestPlatformBackupRefusesANodeLocalDestination(t *testing.T) {
+	st := storeWith(models.PlatformBackupSelection{
+		Modpacks: true, Servers: models.PlatformBackupServers{Mode: models.PlatformBackupServersAll}})
+	st.storage = &models.BackupStorage{ID: 4, Name: "node disk", Provider: "node-local"}
+	st.servers = []models.BackupTargetServer{{ID: 1, UUID: "srv-1"}}
+	dest := &fakeDest{}
+	r := newRunner(t, st, dest)
+	r.OpenCoreStorage = func(string) (CoreStorageArea, error) { return &fakeArea{}, nil }
+	triggered := 0
+	r.TriggerServerBackup = func(context.Context, int) (string, error) { triggered++; return "run 1", nil }
+
+	if _, err := r.Run(context.Background(), 3); !errors.Is(err, ErrNodeLocalPlatformBackup) {
+		t.Fatalf("err = %v, want ErrNodeLocalPlatformBackup", err)
+	}
+	// Recorded, so a scheduled job that can never store anything shows as failing.
+	if len(st.finished) != 1 || st.finished[0].status != "failed" || st.finished[0].errMessage == "" {
+		t.Fatalf("finished = %+v, want one failed run with a reason", st.finished)
+	}
+	if dest.body != nil || triggered != 0 {
+		t.Errorf("uploaded %d bytes and triggered %d server backups, want neither", len(dest.body), triggered)
+	}
+}

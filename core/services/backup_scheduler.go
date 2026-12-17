@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -630,21 +631,43 @@ func (b *BackupScheduler) tick(ctx context.Context) {
 		return
 	}
 	now := time.Now()
-	jobs, err := b.store.ListDueBackupJobs(now)
-	if err != nil {
-		logErrf("backup-scheduler", "ListDueBackupJobs error: %v", err)
+	if !b.dispatchDue(ctx, now) {
 		return
-	}
-	for _, job := range jobs {
-		if err := b.dispatch(ctx, job); err != nil {
-			logErrf("backup-scheduler", "job %d dispatch failed: %v", job.ID, err)
-		}
 	}
 
 	// Runs whose result never came back. Deliberately AFTER dispatch: reaping
 	// is cleanup and must never delay this tick's real work.
 	b.reapAbandonedRuns(ctx, now)
 	b.reapAbandonedRestores(ctx, now)
+}
+
+// dispatchDue starts every due job, and reports false when the due list could
+// not be read.
+func (b *BackupScheduler) dispatchDue(ctx context.Context, now time.Time) bool {
+	jobs, err := b.store.ListDueBackupJobs(now)
+	if err != nil {
+		logErrf("backup-scheduler", "ListDueBackupJobs error: %v", err)
+		return false
+	}
+	for _, listed := range jobs {
+		// Read again: the jobs before it in the list can take minutes, and one
+		// edited, switched off or deleted meanwhile must not run as it was.
+		job, err := b.store.GetBackupJob(listed.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			logErrf("backup-scheduler", "job %d: reading it again failed: %v", listed.ID, err)
+			continue
+		}
+		if !job.Enabled || job.NextRunAt == nil || job.NextRunAt.After(now) {
+			continue
+		}
+		if err := b.dispatch(ctx, *job); err != nil {
+			logErrf("backup-scheduler", "job %d dispatch failed: %v", job.ID, err)
+		}
+	}
+	return true
 }
 
 // reapAbandonedRestores fails restores whose result never arrived. Only the
@@ -1274,11 +1297,11 @@ func (b *BackupScheduler) dispatch(ctx context.Context, job models.BackupJob) er
 // not dispatch it again.
 func (b *BackupScheduler) advanceSchedule(job models.BackupJob) {
 	now := time.Now()
+	// nil disarms the job: a manual one that was queued for a single run, or a
+	// schedule nothing can parse.
 	next := nextScheduledRun(job.Schedule, job.Timezone, job.NextRunAt, now)
-	if next != nil {
-		b.store.SetBackupJobScheduled(job.ID, now, *next)
-	} else {
-		b.store.SetBackupJobScheduled(job.ID, now, time.Time{})
+	if err := b.store.SetBackupJobScheduled(&job, now, next); err != nil {
+		logErrf("backup-scheduler", "job %d: recording the run failed: %v", job.ID, err)
 	}
 }
 
@@ -1288,10 +1311,7 @@ func (b *BackupScheduler) advanceSchedule(job models.BackupJob) {
 func (b *BackupScheduler) skipRun(job models.BackupJob, reason string) {
 	now := time.Now()
 	next := nextScheduledRun(job.Schedule, job.Timezone, job.NextRunAt, now)
-	if next == nil {
-		return
-	}
-	if err := b.store.SetBackupJobSkipped(job.ID, now, reason, *next); err != nil {
+	if err := b.store.SetBackupJobSkipped(&job, now, reason, next); err != nil {
 		logErrf("backup-scheduler", "job %d: recording the skipped run failed: %v", job.ID, err)
 	}
 }

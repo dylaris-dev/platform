@@ -137,7 +137,7 @@ func (r *ACLReconciler) reconcileOnce(ctx context.Context) {
 }
 
 // pruneOrphanNodeACLs deletes ACL users in Core's per-node namespace that no
-// longer have a node row. Nothing else does: the loop above only ENSURES ACLs
+// longer have a paired node row. Nothing else does: the loop above only ENSURES ACLs
 // for nodes it can see, and DeleteNode's teardown is deliberately best-effort
 // (47f6d6b) so a failed DELUSER was never retried. A node row that disappeared
 // by any other route - a DB restore predating it, a re-enrolment that minted a
@@ -179,6 +179,19 @@ func (r *ACLReconciler) pruneOrphanNodeACLs(ctx context.Context) {
 	// containers - so skip the whole sweep rather than prune on a partial view.
 	serversByToken := make(map[string][]string, len(nodes))
 	for _, n := range nodes {
+		// A row without a secret was never paired, or Reset pairing revoked it:
+		// it has no users to expect, and any that are there are a DELUSER that
+		// failed or a login that re-created them right after it. Read after ACL
+		// USERS like the rest, so a node pairing now already has its secret.
+		_, paired, serr := redisacl.LoadNodeSecret(r.store, r.clusterSecret, n.ID)
+		if serr != nil {
+			logErrf("acl-reconciler", "prune skipped, load secret of node %d (%s): %v",
+				n.ID, tokenPrefix(n.Token), serr)
+			return
+		}
+		if !paired {
+			continue
+		}
 		servers, lerr := r.store.ListServersByNode(n.ID)
 		if lerr != nil {
 			logErrf("acl-reconciler", "prune skipped, list servers for node %d (%s): %v",
@@ -195,7 +208,7 @@ func (r *ACLReconciler) pruneOrphanNodeACLs(ctx context.Context) {
 	for _, u := range orphans {
 		// Named in full on purpose: this deletes a credential, and an operator
 		// needs to be able to tell afterwards which ones went and why.
-		log.Printf("acl reconciler: removing orphan node ACL user %q (no matching node row)", u)
+		log.Printf("acl reconciler: removing orphan node ACL user %q (no paired node row)", u)
 		if derr := r.redis.Do(ctx, "ACL", "DELUSER", u).Err(); derr != nil {
 			log.Printf("acl reconciler: DELUSER %q: %v", u, derr)
 		}

@@ -147,3 +147,20 @@ func TestSyncPublishesAndGrantsTheUserIDCounter(t *testing.T) {
 		t.Errorf("alice's server list carries no user id: %s", list)
 	}
 }
+
+// SETUSER creates a missing user, so granting to a node whose pairing was reset
+// brought its revoked name back for the prune to remove again, every minute.
+func TestARevokedNodeGetsNoUserBack(t *testing.T) {
+	fs := pruneFixture()
+	fs.unpaired = map[int]bool{1: true}
+	svc, rec := newBeamGrantTest(t, fs)
+
+	svc.sync()
+
+	if got, ok := rec.argsFor(redisacl.NodeUsername(pruneNodeA)); ok {
+		t.Errorf("the sync re-created the user of a node without a secret: %s", got)
+	}
+	if _, ok := rec.argsFor(redisacl.NodeUsername(pruneNodeB)); !ok {
+		t.Error("the paired node got no grant")
+	}
+}

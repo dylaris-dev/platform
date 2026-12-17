@@ -428,11 +428,15 @@ func (s *SFTPSyncService) sync() {
 				accounts = append(accounts, redisacl.BeamQuotaAccount{UserID: idByUser[username], Username: username})
 			}
 		}
-		if err := redisacl.NewProvisioner(s.redis).SetNodeBeamQuotaGrant(ctx, node.Token, accounts); err != nil {
-			// Loud, because the failure is silent everywhere else: the quota
-			// package fails open, so a node left without this grant stops counting
-			// uploads rather than refusing them.
-			log.Printf("SFTPSync: could not set the beam quota grant for node %s, its uploads may go uncounted: %v", node.Name, err)
+		// A node without a secret is not paired and has no Redis user: SETUSER
+		// would create one, and the ACL prune removes it again a minute later.
+		if enc, serr := s.store.GetNodeSecretEnc(node.ID); serr != nil || enc != "" {
+			if err := redisacl.NewProvisioner(s.redis).SetNodeBeamQuotaGrant(ctx, node.Token, accounts); err != nil {
+				// Loud, because the failure is silent everywhere else: the quota
+				// package fails open, so a node left without this grant stops counting
+				// uploads rather than refusing them.
+				log.Printf("SFTPSync: could not set the beam quota grant for node %s, its uploads may go uncounted: %v", node.Name, err)
+			}
 		}
 
 		// The beam quota grant above still applies - beam is exactly what a

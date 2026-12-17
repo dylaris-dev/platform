@@ -848,3 +848,83 @@ func TestRunDue_RestartTask_OverLimitOwner_IsSkipped(t *testing.T) {
 		t.Fatalf("restarted an over-limit owner's server: desired %+v status %+v", fs.desiredCalls, fs.statusCalls)
 	}
 }
+
+// A cron that matches no date ("30 February") answered the zero time with no
+// error. Stored as next_run it was due on every tick, and the claim moved year 1
+// to year 1 and succeeded each time: a restart every 30 seconds.
+func TestACronThatNeverMatchesIsRefused(t *testing.T) {
+	for _, spec := range []string{"0 0 30 2 *", "0 4 31 4 *"} {
+		if next, err := ComputeNextRun(spec, time.Now()); err == nil {
+			t.Errorf("ComputeNextRun(%q) = %v, want an error", spec, next)
+		}
+	}
+	// A leap day does come.
+	if _, err := ComputeNextRun("0 0 29 2 *", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Errorf("29 February: %v", err)
+	}
+
+	// A row stored before the check is switched off, not run.
+	never := time.Time{}
+	fs := &schedTaskFakeStore{
+		servers: map[int]models.Server{1: {ID: 1, UUID: "srv-1", NodeID: 5, Status: "online"}},
+		nodes:   map[int]models.Node{5: {ID: 5, Token: "node-tok-5"}},
+		due:     []models.ScheduledTask{{ID: 100, ServerID: 1, TaskType: "restart", ScheduleCron: "0 0 30 2 *", NextRun: &never}},
+	}
+	svc, done := newSchedTestService(t, fs)
+	defer done()
+	svc.runDue(context.Background())
+	if len(fs.enabledCalls) != 1 || fs.enabledCalls[0].enabled || len(fs.statusCalls) != 0 {
+		t.Errorf("enabled calls %+v, status calls %+v; want the task disabled and no restart", fs.enabledCalls, fs.statusCalls)
+	}
+}
+
+// A scheduled restart is the panel's restart: the settings MC reads at boot are
+// written first, the node is told the booked RAM, and a queued copy of the
+// server holds it back.
+func TestRunDue_RestartTask_PreparesLikeThePanel(t *testing.T) {
+	for _, refusal := range []string{"", "a copy of this server is still being made"} {
+		t.Run("refusal="+refusal, func(t *testing.T) {
+			fs := &schedTaskFakeStore{
+				servers: map[int]models.Server{1: {ID: 1, UUID: "srv-1", NodeID: 5, Status: "online", Memory: 4096, Timezone: "Europe/Berlin"}},
+				nodes:   map[int]models.Node{5: {ID: 5, Token: "node-tok-5"}},
+				due:     []models.ScheduledTask{{ID: 100, ServerID: 1, TaskType: "restart", ScheduleCron: "* * * * *"}},
+			}
+			svc, done := newSchedTestService(t, fs)
+			defer done()
+			ctx := context.Background()
+			held := "dylaris:server:srv-1:stopped_by_server"
+			svc.redis.Set(ctx, held, "1", 0)
+			synced := 0
+			svc.SetRestartHooks(
+				func(context.Context, *models.Server) string { return refusal },
+				func(srv *models.Server) {
+					if n := svc.redis.Exists(ctx, "dylaris:node:node-tok-5:cmds").Val(); srv.ID == 1 && n == 0 {
+						synced++
+					}
+				})
+			svc.runDue(ctx)
+
+			if refusal != "" {
+				if len(fs.runRecords) != 1 || fs.runRecords[0].status != "skipped" || !strings.Contains(fs.runRecords[0].errMsg, refusal) {
+					t.Errorf("run records = %+v, want one skip naming the copy", fs.runRecords)
+				}
+				if synced != 0 || len(fs.desiredCalls) != 0 || svc.redis.Exists(ctx, "dylaris:node:node-tok-5:cmds").Val() != 0 {
+					t.Error("a refused restart touched the server")
+				}
+				return
+			}
+			if synced != 1 {
+				t.Errorf("settings written %d times before the command, want once", synced)
+			}
+			cfg, _ := readStreamPayload(t, svc.redis, "dylaris:node:node-tok-5:cmds")["config"].(map[string]interface{})
+			docker, _ := cfg["docker"].(map[string]interface{})
+			if docker["ram"] != float64(4096) || docker["timezone"] != "Europe/Berlin" {
+				t.Errorf("docker = %v, want the booked RAM and the zone", docker)
+			}
+			// IntendOnline: a hold the node left would make the watcher undo it.
+			if svc.redis.Exists(ctx, held).Val() != 0 {
+				t.Error("the node's hold was left in place")
+			}
+		})
+	}
+}

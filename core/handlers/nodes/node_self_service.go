@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"dylaris-core/services/demo"
 	"dylaris-core/services/redisacl"
 	"dylaris-core/store"
+	"dylaris-pkg/nodeauth"
 
 	"github.com/gorilla/mux"
 )
@@ -264,6 +266,13 @@ func normalizeFingerprint(s string) string {
 	return s
 }
 
+// fingerprintNames reports whether fp, a full fingerprint or the prefix the node
+// logs, is that of keyHex, a key as the store keeps it.
+func fingerprintNames(fp, keyHex string) bool {
+	raw, err := hex.DecodeString(keyHex)
+	return err == nil && len(raw) > 0 && strings.HasPrefix(nodeauth.KeyFingerprint(raw), fp)
+}
+
 // AdmitMyNode POST /api/me/nodes/{id}/admit {fingerprint} - let this machine
 // back in with the key its owner read off the machine's own log.
 //
@@ -285,6 +294,35 @@ func (h *NodeHandler) AdmitMyNode(w http.ResponseWriter, r *http.Request) {
 	fp := normalizeFingerprint(req.Fingerprint)
 	if len(fp) != 16 && len(fp) != 64 {
 		httpx.SendJSONError(w, "Paste the fingerprint your machine logs: the line starting with \"nodekey: this node's key fingerprint is\".", http.StatusBadRequest)
+		return
+	}
+	// What follows revokes the login the machine has now, so it must not run for
+	// a machine that is in, nor for a key that can never log in again.
+	live, rejected, err := h.d.Store.GetNodePublicKeys(node.ID)
+	if err != nil {
+		httpx.SendJSONError(w, "Database error", http.StatusInternalServerError)
+		return
+	}
+	if fingerprintNames(fp, live) {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"note":    "This key is already admitted. Nothing was changed.",
+		})
+		return
+	}
+	if fingerprintNames(fp, rejected) {
+		httpx.SendJSONError(w, "That key was replaced and cannot be admitted again. The machine has made a new one: paste the newest fingerprint from its log.", http.StatusConflict)
+		return
+	}
+	// Presence only, never what the attempt presented: anyone who knows the id
+	// can rewrite that row.
+	attempt, err := h.d.Store.GetNodeJoinAttempt(node.Token)
+	if err != nil {
+		httpx.SendJSONError(w, "Database error", http.StatusInternalServerError)
+		return
+	}
+	if attempt == nil {
+		httpx.SendJSONError(w, "This machine is not waiting to be admitted. If it is off, start it and try again once it shows up here.", http.StatusConflict)
 		return
 	}
 	// Same order as the operator's Admit: take the current login away first, or

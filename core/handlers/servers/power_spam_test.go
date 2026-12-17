@@ -2,7 +2,10 @@ package servers
 
 import (
 	"context"
+	nodegrpc "dylaris-core/grpc"
 	"dylaris-core/handlers/handlertest"
+	"dylaris-core/models"
+	"dylaris-core/services"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,5 +162,26 @@ func TestPowerActionsRefusedWhileInstalling(t *testing.T) {
 		} else if rec.Code != http.StatusOK {
 			t.Errorf("%s (admin=%v): status %d, want 200: %s", c.action, c.admin, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A scheduled restart passed neither check of the power endpoint, so it stopped
+// a server whose world was being copied and doubled a restart just sent.
+func TestAnUnattendedRestartIsRefusedLikeTheEndpoint(t *testing.T) {
+	rdb := handlertest.RedisClient(t)
+	h := &ServerHandler{d: testDeps(Deps{Redis: rdb, GRPCRegistry: nodegrpc.NewRegistry()})}
+	ctx := context.Background()
+	srv := &models.Server{ID: 1, UUID: "u-1", NodeID: 1}
+
+	rdb.Set(ctx, services.CopyPendingKey(srv.UUID), "main-old", 0)
+	if why := h.RefuseUnattendedRestart(ctx, srv); why == "" {
+		t.Error("restarted while a copy is queued and the node cannot say it is done")
+	}
+	rdb.Del(ctx, services.CopyPendingKey(srv.UUID))
+	if why := h.RefuseUnattendedRestart(ctx, srv); why != "" {
+		t.Errorf("refused an idle server: %s", why)
+	}
+	if why := h.RefuseUnattendedRestart(ctx, srv); why == "" {
+		t.Error("a second restart right after the first was not refused")
 	}
 }

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -443,22 +444,49 @@ func (t *BackupTransfer) completeUpload(ctx context.Context, node nodegrpc.Node,
 	}
 	// Checked again on what was completed: parts the node sent between the
 	// listing and the completion are in the object but were not in the check.
-	if t.exceedsAllowance(u, size) {
+	over := t.exceedsAllowance(u, size)
+	if !over {
+		stored, err := t.store.SetBackupRunUploaded(run.ID, size)
+		if err != nil {
+			return nil, fmt.Errorf("record the uploaded size: %w", err)
+		}
+		if stored {
+			return &pb.CompleteUploadResponse{SizeBytes: size}, nil
+		}
+	}
+	kept, err := t.recordedElsewhere(run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if kept {
+		return &pb.CompleteUploadResponse{SizeBytes: size}, nil
+	}
+	if over {
 		t.deleteCompleted(ctx, u, "over the allowance")
 		return nil, errAllowanceExceeded
 	}
-	stored, err := t.store.SetBackupRunUploaded(run.ID, size)
+	// Closed while this was completing - by a failed report, the reaper or a
+	// delete - and whichever it was discarded the upload before this object
+	// existed, so nothing else will remove it.
+	t.deleteCompleted(ctx, u, "for a run closed during completion")
+	return nil, refused("backup run %d is no longer running", run.ID)
+}
+
+// recordedElsewhere reports whether another replica recorded this run's archive
+// while this one was completing it. A node whose stream drops asks the next
+// replica at once, which finds the object complete and answers; the run is then
+// a success, or counted in the owner's usage already, and deleting the archive
+// here would leave a backup listed that no longer exists. An unreadable run is
+// an error, so that nothing is deleted on a guess; a deleted one is not.
+func (t *BackupTransfer) recordedElsewhere(runID int) (bool, error) {
+	run, err := t.store.GetBackupRun(runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("record the uploaded size: %w", err)
+		return false, fmt.Errorf("read backup run %d again: %w", runID, err)
 	}
-	if !stored {
-		// Closed while this was completing - by a failed report, the reaper or a
-		// delete - and whichever it was discarded the upload before this object
-		// existed, so nothing else will remove it.
-		t.deleteCompleted(ctx, u, "for a run closed during completion")
-		return nil, refused("backup run %d is no longer running", run.ID)
-	}
-	return &pb.CompleteUploadResponse{SizeBytes: size}, nil
+	return run.Status == "success" || (run.Status == "running" && run.UploadedBytes != nil), nil
 }
 
 // deleteCompleted removes the archive of a refused completion, best effort: the

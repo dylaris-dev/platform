@@ -484,7 +484,10 @@ function JobEditor({
                         behind /me/backup-storages and never appear here. */}
                     <Select id="pb-storage" ariaLabel="Destination" value={draft.storageId == null ? '' : String(draft.storageId)}
                         onChange={v => onChange({ ...draft, storageId: v ? Number(v) : null })}
-                        options={[{ value: '', label: 'Default storage' }, ...storages.map(s => ({ value: String(s.id), label: s.name }))]} />
+                        options={[{ value: '', label: 'Default storage' }, ...storages
+                            // Node-local keeps a server's archives on its node; Core refuses it here.
+                            .filter(s => s.provider !== 'node-local' || s.id === draft.storageId)
+                            .map(s => ({ value: String(s.id), label: s.name }))]} />
                 </div>
                 <div>
                     <label className="input-label mb-1 block" htmlFor="pb-retention">Keep</label>

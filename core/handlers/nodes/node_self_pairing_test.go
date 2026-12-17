@@ -2,12 +2,14 @@ package nodes
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"dylaris-core/models"
+	"dylaris-pkg/nodeauth"
 
 	"github.com/gorilla/mux"
 )
@@ -18,9 +20,14 @@ type pairingStore struct {
 	attempt    *models.NodeJoinAttempt
 	resetLogin int
 	rejected   int
+	liveKey    string // hex, as the store keeps it
+	oldKey     string // the one an operator or a reset rejected
 	armedFor   string
 }
 
+func (f *pairingStore) GetNodePublicKeys(int) (string, string, error) {
+	return f.liveKey, f.oldKey, nil
+}
 func (f *pairingStore) ResetNodeLogin(id int) error { f.resetLogin = id; return nil }
 func (f *pairingStore) RejectNodePublicKey(id int) (bool, error) {
 	f.rejected = id
@@ -81,7 +88,7 @@ func TestAdmitMyNodeTakesTheFingerprintFromTheOwner(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			fs := &pairingStore{selfNodeStore: selfNodeStore{node: ownedBy("me")}}
+			fs := &pairingStore{selfNodeStore: selfNodeStore{node: ownedBy("me")}, attempt: &models.NodeJoinAttempt{}}
 			h := &NodeHandler{d: testDeps(Deps{Store: fs})}
 			w := httptest.NewRecorder()
 			h.AdmitMyNode(w, pairingPost("/api/me/nodes/7/admit", "me", c.body))
@@ -103,4 +110,42 @@ func TestAdmitMyNodeTakesTheFingerprintFromTheOwner(t *testing.T) {
 			t.Fatalf("a stranger got %d and armed %q", w.Code, fs.armedFor)
 		}
 	})
+}
+
+// Admitting revokes the machine's current login first. A second submit of the
+// key that had connected meanwhile revoked that very key, and the machine was
+// locked out on a new one nobody had admitted.
+func TestAdmitMyNodeLeavesAWorkingLoginAlone(t *testing.T) {
+	live, old := strings.Repeat("11", 32), strings.Repeat("22", 32)
+	fpOf := func(key string) string {
+		raw, err := hex.DecodeString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nodeauth.KeyFingerprint(raw)
+	}
+	knocking := &models.NodeJoinAttempt{}
+	for _, c := range []struct {
+		name, fp  string
+		attempt   *models.NodeJoinAttempt
+		wantCode  int
+		wantArmed bool
+	}{
+		{"the live key", fpOf(live), nil, 200, false},
+		{"the live key, as logged, with somebody knocking", fpOf(live)[:16], knocking, 200, false},
+		{"the key that was replaced", fpOf(old)[:16], knocking, 409, false},
+		{"nothing was refused", strings.Repeat("ab", 8), nil, 409, false},
+		{"a new key that was refused", strings.Repeat("ab", 8), knocking, 200, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &pairingStore{selfNodeStore: selfNodeStore{node: ownedBy("me")}, liveKey: live, oldKey: old, attempt: c.attempt}
+			h := &NodeHandler{d: testDeps(Deps{Store: fs})}
+			w := httptest.NewRecorder()
+			h.AdmitMyNode(w, pairingPost("/api/me/nodes/7/admit", "me", `{"fingerprint":"`+c.fp+`"}`))
+			if w.Code != c.wantCode || (fs.armedFor != "") != c.wantArmed || (fs.rejected != 0) != c.wantArmed {
+				t.Fatalf("code=%d armed=%q login revoked=%v, want %d, armed and revoked %v (%s)",
+					w.Code, fs.armedFor, fs.rejected != 0, c.wantCode, c.wantArmed, w.Body.String())
+			}
+		})
+	}
 }

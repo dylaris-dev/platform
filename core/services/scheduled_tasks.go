@@ -66,6 +66,10 @@ type ScheduledTaskService struct {
 	queue  *QueueService
 	events *SystemEventsPublisher
 	leader leader.Election
+	// refuseRestart and startSync are the panel restart's own checks and boot
+	// preparation, which live with the power handler. See SetRestartHooks.
+	refuseRestart func(ctx context.Context, srv *models.Server) string
+	startSync     func(srv *models.Server)
 }
 
 func NewScheduledTaskService(s store.Store, r *redis.Client, q *QueueService, ev *SystemEventsPublisher) *ScheduledTaskService {
@@ -73,6 +77,14 @@ func NewScheduledTaskService(s store.Store, r *redis.Client, q *QueueService, ev
 }
 
 func (s *ScheduledTaskService) SetLeader(l leader.Election) { s.leader = l }
+
+// SetRestartHooks wires what the panel's restart does around the command, so a
+// scheduled one does the same: refuse names why the server must not restart now
+// ("" when it may), sync writes the settings MC reads only at boot. Call before
+// Start.
+func (s *ScheduledTaskService) SetRestartHooks(refuse func(ctx context.Context, srv *models.Server) string, sync func(srv *models.Server)) {
+	s.refuseRestart, s.startSync = refuse, sync
+}
 
 func (s *ScheduledTaskService) Start(ctx context.Context) {
 	log.Println("Scheduled Task Service started")
@@ -146,10 +158,15 @@ func ComputeNextRunIn(cronExpr, tz string, from time.Time) (time.Time, error) {
 	// the spring-forward day and ran it twice in autumn. The backup scheduler's
 	// wall-clock walk applies its documented rule instead (backup_schedule.go).
 	if spec, ok := sched.(*cron.SpecSchedule); ok {
-		next, _ := nextWallClockRun(spec, spec.Location, from)
+		next, ok := nextWallClockRun(spec, spec.Location, from)
+		if !ok {
+			// "0 0 30 2 *". A zero time here was stored as next_run and was due
+			// on every tick.
+			return time.Time{}, fmt.Errorf("invalid cron: this schedule never runs")
+		}
 		return next, nil
 	}
-	return sched.Next(from), nil
+	return sched.Next(from), nil // "@every", which always has a next run
 }
 
 // ValidTimezone reports whether tz is an IANA zone name Go can load. "Local"
@@ -307,11 +324,21 @@ func (s *ScheduledTaskService) execute(ctx context.Context, t *models.ScheduledT
 		if s.queue == nil {
 			return fmt.Errorf("queue not available")
 		}
-		_ = s.store.UpdateServerDesiredState(srv.ID, "online")
+		if s.refuseRestart != nil {
+			if why := s.refuseRestart(ctx, srv); why != "" {
+				return skipped("%s; restart skipped", why)
+			}
+		}
+		_ = IntendOnline(ctx, s.redis, s.store, srv.ID, srv.UUID)
+		if s.startSync != nil {
+			s.startSync(srv)
+		}
 		_ = s.store.UpdateServerStatus(srv.ID, "restarting")
 		configPayload := map[string]interface{}{
-			"uuid":   srv.UUID,
-			"docker": map[string]interface{}{"timezone": srv.Timezone},
+			"uuid": srv.UUID,
+			// The booked RAM too: without it a container that carries no limit
+			// to read back gets its heap sized blind (see ServerPowerHandler).
+			"docker": map[string]interface{}{"timezone": srv.Timezone, "ram": srv.Memory},
 		}
 		if err := s.queue.SendCommand(ctx, node.Token, "restart", configPayload, nil); err != nil {
 			return fmt.Errorf("queue restart: %w", err)

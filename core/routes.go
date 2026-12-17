@@ -100,6 +100,9 @@ type routeExtras struct {
 	// The scheduler in main runs platform backups through the same handler
 	// the routes use, so both read one backup.Deps.
 	platformBackupHandler *backup.PlatformBackupHandler
+	// A scheduled restart and the memory guard's take the power endpoint's own
+	// preparation from here.
+	serverHandler *servers.ServerHandler
 	// The retirement tick in main revokes retired link kits through the same
 	// teardown as the owner's revoke.
 	warpHandler *gateway.WarpHandler
@@ -2461,6 +2464,7 @@ func buildAPIRouter(appState *handlers.AppState, authHandler *auth.AuthHandler, 
 		packsHandler:    packsHandler,
 
 		platformBackupHandler: platformBackupHandler,
+		serverHandler:         serverHandler,
 	}
 }
 

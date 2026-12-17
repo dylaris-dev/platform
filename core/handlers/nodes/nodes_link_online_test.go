@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"dylaris-core/services/corestorage"
@@ -119,5 +120,17 @@ func TestGetNodes_SaysNothingAboutTheLinkWhenItCannotAsk(t *testing.T) {
 
 	if v := got["node-a"]; v != nil {
 		t.Fatalf("linkOnline = %v, want absent", *v)
+	}
+}
+
+// The link secret is a credential and no page reads it, so it stays in Core. The
+// token stays: it is the machine's id, which the panel shows.
+func TestNodeJSONCarriesNoLinkSecret(t *testing.T) {
+	raw, err := json.Marshal(models.Node{Token: "node-id", LinkSecret: "the-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "the-secret") || !strings.Contains(string(raw), `"token":"node-id"`) {
+		t.Errorf("node JSON = %s, want the token and no link secret", raw)
 	}
 }

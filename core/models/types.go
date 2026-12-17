@@ -299,7 +299,7 @@ type Node struct {
 	Token         string     `json:"token"`
 	LinkEnabled   bool       `json:"linkEnabled"`
 	LinkInstances int        `json:"linkInstances"`
-	LinkSecret    string     `json:"linkSecret"`
+	LinkSecret    string     `json:"-"` // a credential; never serialised
 	CpusetCpus    string     `json:"cpusetCpus"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	LastSeenAt    *time.Time `json:"lastSeenAt"`

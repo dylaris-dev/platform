@@ -374,6 +374,13 @@ func (h *ServerModsHandler) Install(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "This mod is switched off. Switch it on first, then update or roll it back.", http.StatusConflict)
 		return
 	}
+	// Until the first install has landed the row names a jar that is not there
+	// yet: the node would be told to replace that one, and the old jar or the
+	// late one would stay beside the new one.
+	if prev != nil && modInstallInFlight(prev, time.Now()) {
+		httpx.SendJSONErrorCode(w, "This mod is still being installed. Try again when it has finished.", "mods_installing", http.StatusConflict)
+		return
+	}
 	previousFileName, previousTargetDir := "", ""
 	if prev != nil {
 		// Where the old jar IS, which after a loader change is not targetDir.

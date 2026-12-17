@@ -2,6 +2,8 @@ package nodegrpc
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -112,5 +114,39 @@ func TestSendRequestRefusesAnUnfinishedListing(t *testing.T) {
 	node.mu.Unlock()
 	if _, err := reg.SendRequest(7, &pb.NodeMessage{RequestId: "ls", Payload: &pb.NodeMessage_ListReq{ListReq: &pb.ListFilesReq{}}}, 50*time.Millisecond); err == nil {
 		t.Fatal("half a listing was returned as the whole")
+	}
+}
+
+// A customer runs the node agent, so a listing that never ends was joined in
+// Core's memory until the request timed out.
+func TestSendRequestEndsAListingThatIsTooLarge(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		parts, entries int
+		entry          string
+	}{
+		{"entries", 5, maxListingEntries / 4, ""},
+		{"bytes", 5, 1, strings.Repeat("x", maxListingBytes/4)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			names := make([]string, tc.entries)
+			for i := range names {
+				names[i] = tc.entry
+			}
+			node := &listNode{}
+			for range tc.parts {
+				node.replies = append(node.replies, listPart(true, names...))
+			}
+			reg := NewRegistry()
+			conn := reg.Register(7, "tok", node)
+			node.mu.Lock()
+			node.conn = conn
+			node.mu.Unlock()
+
+			_, err := reg.SendRequest(7, &pb.NodeMessage{RequestId: "ls", Payload: &pb.NodeMessage_ListReq{ListReq: &pb.ListFilesReq{Path: "/"}}}, 2*time.Second)
+			if !errors.Is(err, ErrListingTooLarge) {
+				t.Fatalf("err = %v, want ErrListingTooLarge", err)
+			}
+		})
 	}
 }

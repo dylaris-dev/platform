@@ -60,25 +60,36 @@ var listRootNames = ListServerRootNames
 // is done, and the key is dropped. A failed copy is cleared by the status
 // watcher; the TTL is the backstop for a node too old to report one.
 func RefuseIfCopyQueued(w http.ResponseWriter, r *http.Request, rdb *redis.Client, reg *nodegrpc.Registry, srv *models.Server) bool {
-	if rdb == nil {
-		return false
-	}
-	ctx := r.Context()
-	pending, _ := rdb.Get(ctx, services.CopyPendingKey(srv.UUID)).Result()
-	if pending == "" {
-		return false
-	}
-	entries, err := listRootNames(reg, srv.NodeID, srv.UUID)
+	queued, err := CopyQueued(r.Context(), rdb, reg, srv)
 	if err != nil {
 		httpx.SendJSONError(w, "The node did not answer, so it is not known whether a copy of this server has finished: "+err.Error(), http.StatusBadGateway)
 		return true
 	}
+	if queued {
+		httpx.SendJSONErrorCode(w, "A copy of this server is still being made. Try again once it has finished.", "copy_running", http.StatusConflict)
+	}
+	return queued
+}
+
+// CopyQueued is RefuseIfCopyQueued's question for a caller with no request. An
+// error means the node could not say whether the queued copy has landed.
+func CopyQueued(ctx context.Context, rdb *redis.Client, reg *nodegrpc.Registry, srv *models.Server) (bool, error) {
+	if rdb == nil {
+		return false, nil
+	}
+	pending, _ := rdb.Get(ctx, services.CopyPendingKey(srv.UUID)).Result()
+	if pending == "" {
+		return false, nil
+	}
+	entries, err := listRootNames(reg, srv.NodeID, srv.UUID)
+	if err != nil {
+		return false, err
+	}
 	if SubServerNameTaken(entries, pending) {
 		rdb.Del(ctx, services.CopyPendingKey(srv.UUID))
-		return false
+		return false, nil
 	}
-	httpx.SendJSONErrorCode(w, "A copy of this server is still being made. Try again once it has finished.", "copy_running", http.StatusConflict)
-	return true
+	return true, nil
 }
 
 // SubServerNameTaken reports whether name is already an entry in a listing of

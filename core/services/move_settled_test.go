@@ -44,8 +44,8 @@ func TestRebalancePickCandidateSkipsUnsettledServers(t *testing.T) {
 				serversByID:   map[int]*models.Server{1: busy, 2: calm},
 			}
 			w := &RebalanceWorker{store: fs, redis: newQueueTestRedis(t)}
-			got := w.pickCandidate(context.Background(), &models.Node{ID: 1})
-			if got == nil || got.ID != 2 {
+			got := w.pickCandidates(context.Background(), &models.Node{ID: 1})
+			if len(got) != 1 || got[0].ID != 2 {
 				t.Fatalf("picked %+v, want the settled server 2", got)
 			}
 		})
@@ -58,7 +58,7 @@ func TestRebalancePickCandidateSkipsUnsettledServers(t *testing.T) {
 			serversByID:   map[int]*models.Server{1: srv},
 		}
 		w := &RebalanceWorker{store: fs, redis: newQueueTestRedis(t)}
-		if got := w.pickCandidate(context.Background(), &models.Node{ID: 1}); got == nil {
+		if got := w.pickCandidates(context.Background(), &models.Node{ID: 1}); got == nil {
 			t.Errorf("%s server not picked", status)
 		}
 	}

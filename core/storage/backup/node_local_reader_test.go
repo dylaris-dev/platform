@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	pb "dylaris-proto/node"
@@ -30,5 +31,16 @@ func TestANodeLocalArchiveCutShortIsAnError(t *testing.T) {
 		if !errors.Is(err, tc.want) && !(tc.want == nil && err == nil) {
 			t.Errorf("%s: err %v, want %v", tc.name, err, tc.want)
 		}
+	}
+}
+
+// Put stores nothing, so only the storage test's probe may see it succeed.
+func TestNodeLocalPutAcceptsOnlyTheProbe(t *testing.T) {
+	n := NewNodeLocal(nil, nil)
+	if err := n.Put(context.Background(), "__dylaris_probe_0a1b.txt", strings.NewReader("x"), 1); err != nil {
+		t.Errorf("probe: %v", err)
+	}
+	if err := n.Put(context.Background(), "platform-backups/3/a.dylaris-bundle", strings.NewReader("x"), 1); err == nil {
+		t.Error("an archive was accepted and discarded")
 	}
 }

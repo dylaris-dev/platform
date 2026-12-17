@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -190,5 +191,63 @@ func TestNewBackupStorageKeyIsUniqueWithinASecond(t *testing.T) {
 		if !strings.HasPrefix(k, "backups/srv-uuid/job-10/20260914-120000-") || !strings.HasSuffix(k, ".tar.gz") {
 			t.Errorf("key %q, want backups/srv-uuid/job-10/20260914-120000-<suffix>.tar.gz", k)
 		}
+	}
+}
+
+// A node whose stream dropped asks a second Core replica, which finds the
+// object complete, records it and answers. The first replica, still returning
+// from its own completion, must not delete the archive the other one recorded.
+func TestBackupTransfer_CompleteKeepsWhatAnotherReplicaRecorded(t *testing.T) {
+	const size = gib / 2
+	tests := []struct {
+		name   string
+		status string
+		quota  string
+		used   int64
+	}{
+		{name: "the run already succeeded", status: "success"},
+		{name: "recorded, run still open, counted in the usage", status: "running", quota: "1", used: gib/4 + size},
+		{name: "succeeded and counted in the usage", status: "success", quota: "1", used: gib/4 + size},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := newTransferFakeStore()
+			st.quotaGB, st.usedBytes = tt.quota, gib/4
+			st.runs[1].UploadID, st.runs[1].PartSize = "upload-1", backupPartSize
+			prov := &fakeMultipartStorage{completeSize: size}
+			prov.completeHook = func() {
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				done := int64(size)
+				st.runs[1].UploadedBytes, st.runs[1].Status = &done, tt.status
+				if tt.used > 0 {
+					st.usedBytes = tt.used
+				}
+			}
+			resp := newTestTransfer(st, prov).HandleCompleteUpload(context.Background(), hostingNode, completeMsg("1")).GetCompleteUploadResponse()
+			if resp.Error != "" || resp.SizeBytes != size {
+				t.Errorf("answer = %d bytes, error %q; want %d and none", resp.SizeBytes, resp.Error, int64(size))
+			}
+			if got := prov.deletes(); len(got) != 0 {
+				t.Errorf("deleted %v, the archive of a recorded backup", got)
+			}
+		})
+	}
+}
+
+// Without a readable run nothing says the archive is surplus.
+func TestBackupTransfer_CompleteDeletesNothingWhenTheRunCannotBeRead(t *testing.T) {
+	st := newTransferFakeStore()
+	st.runs[1].UploadID, st.runs[1].PartSize = "upload-1", backupPartSize
+	prov := &fakeMultipartStorage{}
+	prov.completeHook = func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		st.runs[1].Status = "success"
+		st.runErr = errors.New("connection reset")
+	}
+	resp := newTestTransfer(st, prov).HandleCompleteUpload(context.Background(), hostingNode, completeMsg("1")).GetCompleteUploadResponse()
+	if resp.Error == "" || len(prov.deletes()) != 0 {
+		t.Errorf("error %q, deleted %v; want an error and nothing deleted", resp.Error, prov.deletes())
 	}
 }

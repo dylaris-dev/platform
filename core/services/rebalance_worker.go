@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"dylaris-core/models"
@@ -118,7 +119,7 @@ func (w *RebalanceWorker) threshold() int {
 }
 
 // tick is one evaluation pass. Guard → compute loads → for each overloaded node
-// pick one candidate + a target → enqueue. All decisions are logged.
+// pick one server and a target for it → enqueue. All decisions are logged.
 func (w *RebalanceWorker) tick(ctx context.Context) {
 	// (a) Guard: stay completely silent when the feature is off - no work, no
 	// log noise.
@@ -164,26 +165,29 @@ func (w *RebalanceWorker) tick(ctx context.Context) {
 // capacity-checked target, then enqueues the move. At most one move per node
 // per tick (logged so the cap is never silent).
 func (w *RebalanceWorker) relieveNode(ctx context.Context, src *models.Node, nodes []models.Node, loads map[int]float64, heartbeats map[string]*NodeHeartbeat, threshold int, retiring map[int]bool) {
-	candidate := w.pickCandidate(ctx, src)
-	if candidate == nil {
+	candidates := w.pickCandidates(ctx, src)
+	if len(candidates) == 0 {
 		log.Printf("rebalance: node %d overloaded (%.0f%% > %d%%) but no eligible 0-player auto_move server to move; skipping",
 			src.ID, loads[src.ID], threshold)
 		return
 	}
 
-	target := w.pickTarget(ctx, candidate, src, nodes, loads, heartbeats, threshold, retiring)
+	// The largest one that fits somewhere: one that fits nowhere would be chosen
+	// again every tick, and nothing would ever leave the node.
+	var candidate *models.Server
+	var target *models.Node
+	for _, c := range candidates {
+		if target = w.pickTarget(ctx, c, src, nodes, loads, heartbeats, threshold, retiring); target != nil {
+			candidate = c
+			break
+		}
+	}
 	if target == nil {
-		log.Printf("rebalance: node %d overloaded (%.0f%%), server %s eligible but no target with capacity; skipping",
-			src.ID, loads[src.ID], candidate.UUID)
+		log.Printf("rebalance: node %d overloaded (%.0f%%), %d eligible server(s) but no target that can take one; skipping",
+			src.ID, loads[src.ID], len(candidates))
 		return
 	}
 
-	// The same refusal a manual move gets: Real player IP needs the target's
-	// link to carry the address, or every join to the moved server fails.
-	if candidate.ProxyProtocol && !w.orchestrator.TargetCarriesClientAddr(ctx, target) {
-		log.Printf("rebalance: server %s has Real player IP on and node %d's link cannot carry it; not moving it there", candidate.UUID, target.ID)
-		return
-	}
 	if err := w.orchestrator.EnqueueMigration(ctx, candidate.ID, target.ID, "rebalance", "system"); errors.Is(err, ErrMigrationQueued) {
 		return // already on its way somewhere
 	} else if err != nil {
@@ -206,8 +210,9 @@ func (w *RebalanceWorker) relieveNode(ctx context.Context, src *models.Node, nod
 	loads[target.ID] = w.projectedLoad(target)
 }
 
-// pickCandidate returns the server on the source node that best relieves it:
-// auto_move=true, 0 current players, not already migrating, largest RAM first.
+// pickCandidates returns the servers on the source node a move could relieve it
+// of: auto_move=true, 0 current players, not already migrating, largest RAM
+// first.
 //
 // RAM is the heuristic because the allocation model (SumAllocatedByNode) sums
 // memory across ALL servers regardless of running state, so moving the largest-
@@ -222,14 +227,14 @@ func unsettledForMove(status string) bool {
 	return false
 }
 
-func (w *RebalanceWorker) pickCandidate(ctx context.Context, src *models.Node) *models.Server {
+func (w *RebalanceWorker) pickCandidates(ctx context.Context, src *models.Node) []*models.Server {
 	rows, err := w.store.ListServersByNode(src.ID)
 	if err != nil {
 		logErrf("rebalance", "list servers for node %d failed: %v", src.ID, err)
 		return nil
 	}
 
-	var best *models.Server
+	var out []*models.Server
 	for i := range rows {
 		// ListServersByNode returns a thin row (no memory/auto_move); load the
 		// full record to read auto_move + memory.
@@ -257,11 +262,10 @@ func (w *RebalanceWorker) pickCandidate(ctx context.Context, src *models.Node) *
 		if playerCountFromStats(ctx, w.redis, srv.UUID) > 0 {
 			continue
 		}
-		if best == nil || srv.Memory > best.Memory {
-			best = srv
-		}
+		out = append(out, srv)
 	}
-	return best
+	slices.SortStableFunc(out, func(a, b *models.Server) int { return b.Memory - a.Memory })
+	return out
 }
 
 // sameNodeOwner reports whether two nodes belong to the same party: both to the
@@ -349,6 +353,11 @@ func (w *RebalanceWorker) pickTarget(ctx context.Context, srv *models.Server, sr
 			continue
 		}
 		if !nodeHasCapacityFor(ctx, w.redis, w.store, t, heartbeats[t.Token], srv, EffectiveNodePlacement(ctx, w.redis, t.Token), w.reservedOn(t.ID), float64(threshold)) {
+			continue
+		}
+		// The same refusal a manual move gets: Real player IP needs the target's
+		// link to carry the address, or every join to the moved server fails.
+		if srv.ProxyProtocol && !w.orchestrator.TargetCarriesClientAddr(ctx, t) {
 			continue
 		}
 		if best == nil || loads[t.ID] < bestLoad {

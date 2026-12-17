@@ -1163,12 +1163,14 @@ func main() {
 	// channel after each dispatch so the panel updates last-run/next-run.
 	scheduledTasksService := services.NewScheduledTaskService(pgStore, redisClient, appState.Queue, appState.Events)
 	scheduledTasksService.SetLeader(coreLeader)
+	scheduledTasksService.SetRestartHooks(extras.serverHandler.RefuseUnattendedRestart, extras.serverHandler.SyncForStart)
 	scheduledTasksService.Start(bgCtx)
 
 	// Memory guard - lands the node's memory_warning / memory_critical /
 	// oom_killed events (stop, restart or warn per server). Leader-gated.
 	memoryGuard := services.NewMemoryGuardService(pgStore, redisClient, appState.Queue, appState.Events)
 	memoryGuard.SetLeader(coreLeader)
+	memoryGuard.SetStartSync(extras.serverHandler.SyncForStart)
 	memoryGuard.Start(bgCtx)
 
 	// Recovery-token printer. Background loop that logs either the

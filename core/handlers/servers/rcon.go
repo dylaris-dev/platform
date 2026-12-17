@@ -101,7 +101,8 @@ type rconConfigResponse struct {
 	Password  string `json:"password,omitempty"` // populated only when regenerated
 	Message   string `json:"message,omitempty"`
 	// RestartRequired is true whenever this call actually rewrote
-	// server.properties (srv.ActiveSubServer != ""). MC only opens/re-reads the
+	// server.properties (srv.ActiveSubServer != ""), and otherwise repeats a
+	// restart an earlier save left pending. MC only opens/re-reads the
 	// RCON listener at JVM start, so the change is inert until the server
 	// restarts - this lets the panel render that state deterministically
 	// instead of inferring it from a later connection-refused error. Set
@@ -167,7 +168,13 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, existingPort, existingPassword, _ := h.d.Store.GetServerRconConfig(serverID)
+	existingEnabled, existingPort, existingPassword, err := h.d.Store.GetServerRconConfig(serverID)
+	if err != nil {
+		// Read as "nothing configured", this minted a new password over the one
+		// the server is running with.
+		httpx.SendJSONError(w, "Failed to load rcon config", http.StatusInternalServerError)
+		return
+	}
 	password := existingPassword
 	exposeNew := ""
 	if req.Regenerate || (req.Enabled && password == "") {
@@ -196,22 +203,29 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The panel sends the whole config when only the console filter is flipped.
+	// Nothing about RCON changes then: no file to write, no node needed, and no
+	// restart owed beyond one an earlier save left pending.
+	unchanged := req.Enabled == existingEnabled && port == existingPort && password == existingPassword
+
 	// Write server.properties BEFORE flipping the DB flag so the DB and the file
 	// never diverge: DB rcon_enabled is what the exec + Players gates read, but
 	// MC only listens if enable-rcon lives in server.properties. On a node/file
 	// failure we return an error and touch NEITHER, so a transient failure can't
 	// leave the DB saying "enabled" while MC never opened the port. Skipped only
 	// when disabling a not-yet-installed server (no file, nothing listening).
-	if srv.ActiveSubServer != "" {
+	if !unchanged && srv.ActiveSubServer != "" {
 		if err := h.applyProps(srv.NodeID, srv.UUID, srv.ActiveSubServer, req.Enabled, port, password); err != nil {
 			httpx.SendJSONError(w, fmt.Sprintf("Failed to apply RCON to server.properties: %v", err), http.StatusBadGateway)
 			return
 		}
 	}
 
-	if err := h.d.Store.SetServerRconConfig(serverID, req.Enabled, port, password); err != nil {
-		httpx.SendJSONError(w, "Failed to save rcon config", http.StatusInternalServerError)
-		return
+	if !unchanged {
+		if err := h.d.Store.SetServerRconConfig(serverID, req.Enabled, port, password); err != nil {
+			httpx.SendJSONError(w, "Failed to save rcon config", http.StatusInternalServerError)
+			return
+		}
 	}
 	// Persist whether this write left the running server stale: server.properties
 	// was actually rewritten (ActiveSubServer != "") and MC only re-reads it at
@@ -219,7 +233,12 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 	// RCON-dependent Players-tab lock across a reload; the flag clears when the
 	// server (re)starts.
 	needsRestart := srv.ActiveSubServer != ""
-	if err := h.d.Store.SetServerRconNeedsRestart(serverID, needsRestart); err != nil {
+	message := "RCON config saved and written to server.properties. Restart the server to apply."
+	if unchanged {
+		// Non-fatal, as in GetConfig.
+		needsRestart, _ = h.d.Store.GetServerRconNeedsRestart(serverID)
+		message = "RCON config saved."
+	} else if err := h.d.Store.SetServerRconNeedsRestart(serverID, needsRestart); err != nil {
 		httpx.SendJSONError(w, "Failed to save rcon config", http.StatusInternalServerError)
 		return
 	}
@@ -250,7 +269,7 @@ func (h *RconHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 		Port:            port,
 		HasSecret:       password != "",
 		Password:        exposeNew,
-		Message:         "RCON config saved and written to server.properties. Restart the server to apply.",
+		Message:         message,
 		RestartRequired: needsRestart,
 		HideLogNoise:    hideNoise,
 	})

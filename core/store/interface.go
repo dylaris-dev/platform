@@ -400,7 +400,10 @@ type Store interface {
 	// ArmNodeJoinApproval is the roll-key half: the same admission, bound to the
 	// address the node last authenticated from rather than to a refusal.
 	ArmNodeJoinApproval(nodeToken, fromIP, approvedBy string) (bool, error)
-	ConsumeNodeJoinApproval(nodeToken, peerIP, keyFingerprint string) (bool, error)
+	// GetNodePublicKeys returns the node's login key and the last one that was
+	// rejected, both hex, empty for none.
+	GetNodePublicKeys(id int) (key, rejected string, err error)
+	ConsumeNodeJoinApproval(nodeToken, peerIP, keyFingerprint string, secretProved bool) (bool, error)
 	GetNodeLastAuthPeerIP(id int) (string, error)
 	DeleteNodeJoinAttempt(nodeToken string) error
 
@@ -479,13 +482,18 @@ type Store interface {
 	// Every archive key any backup row names, for the storage orphan scan.
 	ListReferencedBackupKeys() (map[string]bool, error)
 	ListDueBackupJobs(now time.Time) ([]models.BackupJob, error)
-	SetBackupJobScheduled(jobID int, lastRun, nextRun time.Time) error
+	// SetBackupJobScheduled records a dispatched slot of the job as it was
+	// listed and moves next_run_at on, nil disarming it. An edit made since the
+	// listing keeps its own next_run_at.
+	SetBackupJobScheduled(listed *models.BackupJob, lastRun time.Time, next *time.Time) error
+	// QueueBackupJob makes the job due at at, unless it is due earlier already.
+	QueueBackupJob(jobID int, at time.Time) error
 	// SetBackupJobRanByHand records a manual run. It arms a job that has no next
 	// run yet and leaves a planned one where it is.
 	SetBackupJobRanByHand(jobID int, lastRun time.Time, next *time.Time) error
 	// SetBackupJobSkipped records a scheduled slot that did not run and moves
-	// next_run_at on, leaving last_run_at alone.
-	SetBackupJobSkipped(jobID int, at time.Time, reason string, nextRun time.Time) error
+	// next_run_at on like SetBackupJobScheduled, leaving last_run_at alone.
+	SetBackupJobSkipped(listed *models.BackupJob, at time.Time, reason string, next *time.Time) error
 	BackupKeptByJob(serverID int) (map[int]BackupJobKept, error)
 
 	ListBackupRuns(jobID int, limit int) ([]models.BackupRun, error)

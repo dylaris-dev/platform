@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,14 @@ type transferFakeStore struct {
 	// skipped counts SetBackupJobSkipped calls, skipReason holds the last one.
 	skipped    int
 	skipReason string
-	touches    int
+	// next is the next_run_at the last SetBackupJobScheduled or
+	// SetBackupJobSkipped was given.
+	next    *time.Time
+	touches int
+	// due is what ListDueBackupJobs answers.
+	due []models.BackupJob
+	// runErr fails every GetBackupRun once set.
+	runErr error
 }
 
 func newTransferFakeStore() *transferFakeStore {
@@ -77,9 +85,12 @@ func newTransferFakeStore() *transferFakeStore {
 func (f *transferFakeStore) GetBackupRun(id int) (*models.BackupRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.runErr != nil {
+		return nil, f.runErr
+	}
 	r, ok := f.runs[id]
 	if !ok {
-		return nil, errors.New("no such run")
+		return nil, sql.ErrNoRows
 	}
 	cp := *r
 	return &cp, nil

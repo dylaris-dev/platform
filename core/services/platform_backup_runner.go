@@ -66,6 +66,11 @@ const PlatformBackupPassphraseSetting = "platform_backup.passphrase"
 // than no bundle, because it is trusted.
 var ErrNoBackupPassphrase = fmt.Errorf("no platform backup passphrase is set; set one in Settings before running a platform backup")
 
+// ErrNodeLocalPlatformBackup is a platform backup aimed at a node-local storage,
+// which keeps a server's archives on that server's own node. A platform bundle
+// belongs to no server, so there is nowhere to put it.
+var ErrNodeLocalPlatformBackup = errors.New("a platform backup cannot be stored on node-local storage: choose another destination")
+
 // PlatformBackupRunner assembles and stores one bundle.
 type PlatformBackupRunner struct {
 	Store   platformRunnerStore
@@ -174,6 +179,12 @@ func (r *PlatformBackupRunner) build(ctx context.Context, job *models.PlatformBa
 	passphrase string, dest *models.BackupStorage) (string, int64, []models.PlatformBackupComponent, error) {
 
 	var components []models.PlatformBackupComponent
+
+	// Checked here rather than before the run is opened: the default storage can
+	// become node-local under a scheduled job, and a failed run is what shows it.
+	if dest.Provider == "node-local" {
+		return "", 0, components, ErrNodeLocalPlatformBackup
+	}
 
 	if err := os.MkdirAll(r.WorkDir, 0o700); err != nil {
 		return "", 0, components, fmt.Errorf("work directory: %w", err)
