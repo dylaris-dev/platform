@@ -308,6 +308,7 @@ type Store interface {
 	ListBedrockUsage(period time.Time) ([]BedrockUsageRow, error)
 	// Per-route Java/Bedrock editions (postgres_route_editions.go).
 	SetRouteEdition(serverID int, domain string, java, bedrock bool) error
+	SetRouteEditionOwn(serverID int, domain string, java bool, target string, key []byte) error // Mode B
 	DeleteRouteEdition(domain string) error
 	ListRouteEditions(serverID int) ([]RouteEdition, error)
 	// Which server holds a managed route (postgres_managed_route_claims.go).
@@ -317,6 +318,7 @@ type Store interface {
 	// The same for route-only addresses, each with its own Floodgate key
 	// (postgres_link_route_editions.go).
 	SetLinkRouteEdition(domain string, java, bedrock bool, key []byte) error
+	SetLinkRouteEditionOwn(domain string, java bool, target string, key []byte) error
 	GetLinkRouteEdition(domain string) (*LinkRouteEdition, error)
 	ListLinkRouteEditions() ([]LinkRouteEdition, error)
 	// Templates and their shares (postgres_templates.go).

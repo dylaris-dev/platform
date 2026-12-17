@@ -161,6 +161,14 @@ func (s *PostgresStore) decodeBedrockKey(enc string) ([]byte, error) {
 	return key, nil
 }
 
+// decodeMediaKey unseals a media_key_enc column; "" (no key yet) is nil, nil.
+func (s *PostgresStore) decodeMediaKey(enc string) ([]byte, error) {
+	if enc == "" {
+		return nil, nil
+	}
+	return s.decodeBedrockKey(enc)
+}
+
 // BedrockUsageRow is one server's Bedrock traffic in one region for a period.
 type BedrockUsageRow struct {
 	ServerID                       int
