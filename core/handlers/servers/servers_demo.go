@@ -1,8 +1,11 @@
 package servers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"dylaris-core/handlers/access"
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/services/demo"
+	"dylaris-core/store"
 
 	"github.com/gorilla/mux"
 )
@@ -90,6 +94,29 @@ func (h *ServerHandler) GetDemoAccount(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "username": username})
 }
 
+// switchDemoAccount designates id ("" for none) and ends the sessions of the
+// account it replaces: they are public, and read-only only while that account
+// is the designated one. The setting goes first, so no demo login can open
+// another session in between (DemoLogin reads it fresh), and goes back when the
+// sessions could not be ended, so a retry still knows whose they are.
+func (h *ServerHandler) switchDemoAccount(id string) error {
+	previous, err := store.FreshSettings(h.d.Store)(demo.AccountUUIDSetting)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull) {
+		return fmt.Errorf("read the current demo account: %w", err)
+	}
+	if err := h.d.Store.SetSetting(demo.AccountUUIDSetting, id); err != nil {
+		return err
+	}
+	if previous == "" || previous == id {
+		return nil
+	}
+	if _, err := h.d.Store.BumpSessionEpoch(previous); err != nil && !store.IsNoSuchRow(err) {
+		return errors.Join(fmt.Errorf("end the sessions of the previous demo account: %w", err),
+			h.d.Store.SetSetting(demo.AccountUUIDSetting, previous))
+	}
+	return nil
+}
+
 // SetDemoAccount PUT /api/admin/settings/demo-account - PANEL settings.write
 // (RequireCap at the route). Designates (by username) the read-only demo
 // account, or clears it when the username is empty. An admin can never be the
@@ -109,7 +136,8 @@ func (h *ServerHandler) SetDemoAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(req.Username)
 	if username == "" {
-		if err := h.d.Store.SetSetting(demo.AccountUUIDSetting, ""); err != nil {
+		if err := h.switchDemoAccount(""); err != nil {
+			log.Printf("demo account: clear failed: %v", err)
 			httpx.SendJSONError(w, "Failed to clear demo account", http.StatusInternalServerError)
 			return
 		}
@@ -132,7 +160,8 @@ func (h *ServerHandler) SetDemoAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "A staff account cannot be the demo account", http.StatusBadRequest)
 		return
 	}
-	if err := h.d.Store.SetSetting(demo.AccountUUIDSetting, u.ID); err != nil {
+	if err := h.switchDemoAccount(u.ID); err != nil {
+		log.Printf("demo account: save failed: %v", err)
 		httpx.SendJSONError(w, "Failed to save demo account", http.StatusInternalServerError)
 		return
 	}

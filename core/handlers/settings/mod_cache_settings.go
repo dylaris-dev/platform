@@ -2,10 +2,7 @@ package settings
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -75,22 +72,16 @@ func CacheConfigFromSettings(st store.Store) services.CacheConfig {
 // readCacheConfig is CacheConfigFromSettings that also reports a failed read,
 // as opposed to a key that was never saved.
 func readCacheConfig(st store.Store) (services.CacheConfig, error) {
-	var readErr error
-	get := func(k string) string {
-		v, err := st.GetSetting(k)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull) && readErr == nil {
-			readErr = fmt.Errorf("read %s: %w", k, err)
-		}
-		return v
-	}
+	get, readErr := settingsReader(st)
 	db, _ := strconv.Atoi(get(settingModCacheDB))
-	return services.CacheConfig{
+	cfg := services.CacheConfig{
 		Addr:     strings.TrimSpace(get(settingModCacheAddr)),
 		Username: get(settingModCacheUsername),
 		Password: get(settingModCachePassword),
 		DB:       db,
 		TLS:      get(settingModCacheTLS) == "true",
-	}, readErr
+	}
+	return cfg, readErr()
 }
 
 // ApplyCacheSettings points the cache at whatever the settings say, at BOOT.
@@ -203,11 +194,20 @@ func (h *ModCacheSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored := func(k string) string {
-		v, _ := h.d.Store.GetSetting(k)
-		return v
+	if hasControl(req.Addr, req.Username) {
+		httpx.SendJSONError(w, "The address and the username must not contain control characters", http.StatusBadRequest)
+		return
 	}
-	if modCacheCredentialRebound(req, stored) {
+
+	stored, readErr := settingsReader(h.d.Store)
+	storedPassword := stored(settingModCachePassword)
+	rebound := modCacheCredentialRebound(req, stored)
+	if err := readErr(); err != nil {
+		log.Printf("mod cache settings: %v", err)
+		httpx.SendJSONError(w, "Could not read the stored cache settings. Try again in a moment.", http.StatusServiceUnavailable)
+		return
+	}
+	if rebound {
 		httpx.SendJSONError(w, "the Redis address or username changed, so the stored password cannot be reused - re-enter the password with this change", http.StatusBadRequest)
 		return
 	}
@@ -216,7 +216,7 @@ func (h *ModCacheSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 	// host does not have to retype a credential the form never showed them.
 	password := strings.TrimSpace(req.Password)
 	if password == "" {
-		password = stored(settingModCachePassword)
+		password = storedPassword
 	}
 	// Clearing the address clears the whole endpoint, credential included: a
 	// password left behind for a host that is no longer used is a secret kept
@@ -248,25 +248,23 @@ func (h *ModCacheSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for _, kv := range [][2]string{
-		{settingModCacheAddr, req.Addr},
-		{settingModCacheUsername, req.Username},
-		{settingModCachePassword, password},
-		{settingModCacheDB, strconv.Itoa(req.DB)},
-		{settingModCacheTLS, strconv.FormatBool(req.TLS)},
-	} {
-		if err := h.d.Store.SetSetting(kv[0], kv[1]); err != nil {
-			log.Printf("mod cache settings: failed to save %s: %v", kv[0], err)
-			// Back to where this replica was: an endpoint that is not stored
-			// would be dropped at the next restart and never reach the other
-			// replica. Earlier keys of this save may be stored; the operator
-			// is told to save again.
-			if h.d.Cache != nil {
-				_ = h.d.Cache.Adopt(r.Context(), previous)
-			}
-			httpx.SendJSONError(w, "Failed to save the cache settings, please save again", http.StatusInternalServerError)
-			return
+	// All or nothing: every replica adopts what is stored within 30 s, so a new
+	// address stored without its password sent the OLD one to the new host.
+	if err := h.d.Store.SetSettingsBy([]store.SettingPair{
+		{Key: settingModCacheAddr, Value: req.Addr},
+		{Key: settingModCacheUsername, Value: req.Username},
+		{Key: settingModCachePassword, Value: password},
+		{Key: settingModCacheDB, Value: strconv.Itoa(req.DB)},
+		{Key: settingModCacheTLS, Value: strconv.FormatBool(req.TLS)},
+	}, ""); err != nil {
+		log.Printf("mod cache settings: save failed: %v", err)
+		// Back to where this replica was: an endpoint that is not stored would
+		// be dropped at the next restart and never reach the other replica.
+		if h.d.Cache != nil {
+			_ = h.d.Cache.Adopt(r.Context(), previous)
 		}
+		httpx.SendJSONError(w, "Failed to save the cache settings, please save again", http.StatusInternalServerError)
+		return
 	}
 
 	h.d.Events.Publish(r.Context(), "settings.changed", map[string]interface{}{"section": "mod-cache"})

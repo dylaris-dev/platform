@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/gorilla/mux"
@@ -10,6 +11,7 @@ import (
 	"dylaris-core/handlers/access"
 	"dylaris-core/handlers/audit"
 	"dylaris-core/handlers/httpx"
+	"dylaris-core/handlers/reauth"
 	"dylaris-core/store"
 )
 
@@ -48,6 +50,8 @@ func parsePanelRoleID(w http.ResponseWriter, r *http.Request) (int, bool) {
 type panelRoleRequest struct {
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
+	// Read by the update only: a new role is held by nobody.
+	reauth.AdminReauthRequest
 }
 
 // ListPanelRoles GET /api/admin/panel-roles - the level-1 staff roles and
@@ -185,6 +189,18 @@ func (h *PanelRolesHandler) UpdatePanelRole(w http.ResponseWriter, r *http.Reque
 	if existing.IsSystem {
 		httpx.SendJSONError(w, "System roles cannot be edited", 403)
 		return
+	}
+	// An added capability reaches everybody who holds the role at once, which is
+	// the grant SetUserPanelRoleHandler asks the password for. A rename or a
+	// removal grants nothing.
+	for _, c := range req.Capabilities {
+		if slices.Contains(existing.Capabilities, c) {
+			continue
+		}
+		if !reauth.RequireAdminReauth(w, r, h.d.Store, h.d.ReauthCodes, req.AdminReauthRequest) {
+			return
+		}
+		break
 	}
 	if err := h.d.Store.UpdatePanelRole(id, req.Name, req.Capabilities); err != nil {
 		httpx.SendJSONError(w, "Failed to update panel role", 500)

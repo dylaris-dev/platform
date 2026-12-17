@@ -346,7 +346,7 @@ func (s *PostgresStore) SetUserMinecraftUsername(userID, mc string) error {
 //
 // In the same UPDATE rather than a second call, so it cannot be half-done and
 // cannot be forgotten by a future caller - the reason the reset handler's own
-// ClearPasswordResetToken call is gone.
+// call to clear the token is gone.
 func (s *PostgresStore) UpdateUserPassword(id string, hashedPassword string) error {
 	_, err := s.db.Exec(`UPDATE users
 		SET password = $1, password_reset_token = NULL, password_reset_expires_at = NULL
@@ -2863,6 +2863,42 @@ func (s *PostgresStore) SetSettingBy(key, value string, updatedBy string) error 
 	return err
 }
 
+// SettingPair is one key and value of a SetSettingsBy save.
+type SettingPair struct{ Key, Value string }
+
+// SetSettingsBy writes every pair in one transaction. Saved one by one, a save
+// that failed half way left the stored SMTP password beside a host it was
+// never entered for, and the next mail sent it there.
+func (s *PostgresStore) SetSettingsBy(pairs []SettingPair, updatedBy string) error {
+	defer s.invalidateSettings()
+	var by interface{}
+	if updatedBy != "" {
+		by = updatedBy
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+	defer tx.Rollback()
+	for _, p := range pairs {
+		stored, err := s.encodeSettingValue(p.Key, p.Value)
+		if err != nil {
+			return fmt.Errorf("save setting %s: %w", p.Key, err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO settings (key, value, updated_at, updated_by)
+			VALUES ($1, $2, NOW(), $3)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW(), updated_by = EXCLUDED.updated_by
+		`, p.Key, stored, by); err != nil {
+			return fmt.Errorf("save setting %s: %w", p.Key, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+	return nil
+}
+
 // ==========================================
 // EMAIL VERIFICATION + LOGIN TRACKING
 // ==========================================
@@ -3003,9 +3039,16 @@ func (s *PostgresStore) GetUserByPasswordResetToken(token string) (*models.User,
 // Two requests with one link both got through - the last password won - and so
 // did a request that was already past the read when a new link was issued or
 // the address changed, both of which are meant to kill the old link.
+//
+// An address change waiting for its confirmation goes too, with its link:
+// whoever had the account may have asked for it, and confirming it after the
+// owner got back in moved the next reset to them. A first verification's link
+// shares the column and stays.
 func (s *PostgresStore) ResetPasswordWithToken(userID, token, hashedPassword string) (bool, error) {
 	res, err := s.db.Exec(`UPDATE users SET password = $3,
-		password_reset_token = NULL, password_reset_expires_at = NULL
+		password_reset_token = NULL, password_reset_expires_at = NULL,
+		pending_email = NULL,
+		email_verification_token = CASE WHEN pending_email IS NOT NULL THEN NULL ELSE email_verification_token END
 		WHERE id = $1 AND password_reset_token = $2
 		  AND (password_reset_expires_at IS NULL OR password_reset_expires_at > NOW())`,
 		userID, hashAuthToken(token), hashedPassword)
@@ -3047,10 +3090,14 @@ func (s *PostgresStore) SetPasswordResetToken(userID string, token string, expir
 	return n > 0, nil
 }
 
-func (s *PostgresStore) ClearPasswordResetToken(userID string) error {
+// BurnPasswordResetToken ends one reset link without a reset. Only that link: a
+// newer one issued since is another mail. The expiry stays, because
+// SetPasswordResetToken measures the cooldown for the next link against it.
+func (s *PostgresStore) BurnPasswordResetToken(userID, token string) error {
 	_, err := s.db.Exec(
-		`UPDATE users SET password_reset_token = NULL, password_reset_expires_at = NULL WHERE id = $1`,
-		userID,
+		`UPDATE users SET password_reset_token = NULL
+		 WHERE id = $1 AND password_reset_token = $2`,
+		userID, hashAuthToken(token),
 	)
 	return err
 }

@@ -151,7 +151,7 @@ func TestPanelRoles_UpdateRejectsSystemRole(t *testing.T) {
 }
 
 func TestPanelRoles_UpdateHappyPath(t *testing.T) {
-	fs := &panelRolesFakeStore{getRole: &store.PanelRole{ID: 2, Name: "custom", IsSystem: false}}
+	fs := &panelRolesFakeStore{getRole: &store.PanelRole{ID: 2, Name: "custom", Capabilities: []string{"users.read", "audit.read"}}}
 	h := NewPanelRolesHandler(Deps{Store: fs})
 	rec := httptest.NewRecorder()
 	h.UpdatePanelRole(rec, panelRoleReq("PATCH", "/api/admin/panel-roles/2", map[string]string{"id": "2"}, true,

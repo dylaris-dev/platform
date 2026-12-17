@@ -56,6 +56,11 @@ func (h *PasswordResetHandler) ForgotPassword(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// Before the lookup, so the refusal says nothing about the address.
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
 	user, err := h.d.Store.GetUserByEmail(email)
 	if err != nil || user == nil {
 		if err != nil && err != sql.ErrNoRows {
@@ -65,7 +70,6 @@ func (h *PasswordResetHandler) ForgotPassword(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	policy := services.LoadAuthPolicy(h.d.Store)
 	token, err := randomToken(32)
 	if err != nil {
 		// Token gen really shouldn't fail — log it for ops, return silent success.
@@ -172,9 +176,16 @@ func (h *PasswordResetHandler) ValidateResetToken(w http.ResponseWriter, r *http
 	// demands answers at reset AND the user actually has questions set up.
 	// Users without questions get a free pass: reset works without a
 	// verification step (otherwise the policy locks them out forever).
-	policy := services.LoadAuthPolicy(h.d.Store)
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
 	if policy.SecurityQuestionsEnabled && policy.SecurityQuestionsRequiredAtReset {
-		qs, _ := h.d.Store.GetUserSecurityQuestions(user.ID)
+		qs, err := h.d.Store.GetUserSecurityQuestions(user.ID)
+		if err != nil {
+			securityAnswersUnreadable(w, user.ID, err)
+			return
+		}
 		if len(qs) > 0 {
 			out["requiresSecurityQuestions"] = true
 			out["questions"] = qs
@@ -188,6 +199,13 @@ func (h *PasswordResetHandler) ValidateResetToken(w http.ResponseWriter, r *http
 const resetAnswerLimit = 5
 
 func resetAnswerKey(userID string) string { return "auth:reset_answer_wrong:" + userID }
+
+// securityAnswersUnreadable refuses a reset whose security answers could not
+// be read.
+func securityAnswersUnreadable(w http.ResponseWriter, userID string, err error) {
+	log.Printf("password reset: could not read the security answers of %s: %v", userID, err)
+	httpx.SendJSONError(w, "Your security questions could not be loaded. Try again in a moment.", http.StatusServiceUnavailable)
+}
 
 type resetPasswordRequest struct {
 	Token           string   `json:"token"`
@@ -209,7 +227,10 @@ func (h *PasswordResetHandler) ResetPassword(w http.ResponseWriter, r *http.Requ
 		httpx.SendJSONError(w, "Invalid token", http.StatusBadRequest)
 		return
 	}
-	policy := services.LoadAuthPolicy(h.d.Store)
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
 	if len(req.Password) < policy.PasswordMinLength {
 		httpx.SendJSONError(w, fmt.Sprintf("Password must be at least %d characters", policy.PasswordMinLength), http.StatusBadRequest)
 		return
@@ -228,22 +249,26 @@ func (h *PasswordResetHandler) ResetPassword(w http.ResponseWriter, r *http.Requ
 	// none on file is intentional: matches ValidateResetToken's behavior and
 	// avoids permanently locking out users created before the policy flipped on.
 	if policy.SecurityQuestionsEnabled && policy.SecurityQuestionsRequiredAtReset {
-		stored, _ := h.d.Store.GetUserSecurityQuestionsRaw(user.ID)
+		// "" is also what an account without questions reads, so a failed read
+		// skipped the answers it exists to demand.
+		stored, err := h.d.Store.GetUserSecurityQuestionsRaw(user.ID)
+		if err != nil {
+			securityAnswersUnreadable(w, user.ID, err)
+			return
+		}
 		if stored != "" && stored != "[]" {
 			// Counted per ACCOUNT, reserved before the check: the per-IP
 			// limiter alone let a link holder guess low-entropy answers from
 			// many addresses for the link's whole life. Past the limit the link
-			// is burnt and the counter with it, so a fresh link starts clean.
+			// is burnt. The counter stays until its window ends: with it gone,
+			// the next link - free to request - brought five fresh guesses.
 			key := resetAnswerKey(user.ID)
 			window := time.Duration(policy.PasswordResetLinkTTLMinutes) * time.Minute
 			if !reserveAttempt(r.Context(), h.d, key, resetAnswerLimit, window) {
-				if err := h.d.Store.ClearPasswordResetToken(user.ID); err != nil {
+				if err := h.d.Store.BurnPasswordResetToken(user.ID, req.Token); err != nil {
 					log.Printf("password reset: could not burn the link for %s: %v", user.ID, err)
 				}
-				if h.d.Redis != nil {
-					h.d.Redis.Del(r.Context(), key)
-				}
-				httpx.SendJSONError(w, "Too many wrong answers. Request a new reset link.", http.StatusGone)
+				httpx.SendJSONError(w, fmt.Sprintf("Too many wrong answers. Wait %d minutes, then request a new reset link.", policy.PasswordResetLinkTTLMinutes), http.StatusGone)
 				return
 			}
 			if !verifySecurityAnswersAgainstStored(stored, req.SecurityAnswers) {
@@ -268,7 +293,7 @@ func (h *PasswordResetHandler) ResetPassword(w http.ResponseWriter, r *http.Requ
 	// password lands. This used to be two calls, ordered so a crash between
 	// them left the token consumable - which also meant a failed clear left a
 	// live link behind. Atomic is both simpler and stricter.
-	ok, err := h.d.Store.ResetPasswordWithToken(user.ID, req.Token, string(hashed))
+	ok, err = h.d.Store.ResetPasswordWithToken(user.ID, req.Token, string(hashed))
 	if err != nil {
 		httpx.SendJSONError(w, "Failed to update password", http.StatusInternalServerError)
 		return

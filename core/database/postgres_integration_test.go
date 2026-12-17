@@ -616,8 +616,8 @@ func TestIntegrationPasswordResetTokenCooldown(t *testing.T) {
 
 	// A completed reset clears both columns, and the next request must not be
 	// held back by the token that was just consumed.
-	if err := st.ClearPasswordResetToken(f.user.ID); err != nil {
-		t.Fatalf("ClearPasswordResetToken: %v", err)
+	if ok, err := st.ResetPasswordWithToken(f.user.ID, "second-token", "new-hash"); err != nil || !ok {
+		t.Fatalf("ResetPasswordWithToken: ok=%v err=%v", ok, err)
 	}
 	if !issue(now.Add(91*time.Second), "after-consume") {
 		t.Error("a request right after a completed reset was refused")
@@ -630,6 +630,72 @@ func TestIntegrationPasswordResetTokenCooldown(t *testing.T) {
 	}
 	if u, _ := st.GetUserByPasswordResetToken("flood-token"); u != nil {
 		t.Error("a token from a refused request was stored anyway")
+	}
+
+	// Burning ends only the link it names, and leaves the cooldown running.
+	if err := st.BurnPasswordResetToken(f.user.ID, "second-token"); err != nil {
+		t.Fatalf("BurnPasswordResetToken: %v", err)
+	}
+	if u, _ := st.GetUserByPasswordResetToken("after-consume"); u == nil {
+		t.Error("burning an older link ended the current one")
+	}
+	if err := st.BurnPasswordResetToken(f.user.ID, "after-consume"); err != nil {
+		t.Fatalf("BurnPasswordResetToken: %v", err)
+	}
+	if u, _ := st.GetUserByPasswordResetToken("after-consume"); u != nil {
+		t.Error("the burnt link still works")
+	}
+	if issue(now.Add(95*time.Second), "right-after-burn") {
+		t.Error("a burnt link took the mailbox cooldown with it")
+	}
+}
+
+// A password reset withdraws an address change waiting for its confirmation,
+// and leaves the link of a first verification alone.
+func TestIntegrationResetWithdrawsAPendingAddress(t *testing.T) {
+	_, st := integrationDB(t)
+	f := newFixture(t, st)
+	reset := func(tok string) {
+		t.Helper()
+		exp := time.Now().Add(time.Hour)
+		if ok, err := st.SetPasswordResetToken(f.user.ID, tok, exp, exp); err != nil || !ok {
+			t.Fatalf("SetPasswordResetToken: ok=%v err=%v", ok, err)
+		}
+		if ok, err := st.ResetPasswordWithToken(f.user.ID, tok, "hash-"+tok); err != nil || !ok {
+			t.Fatalf("ResetPasswordWithToken: ok=%v err=%v", ok, err)
+		}
+	}
+	if err := st.SetEmailVerificationToken(f.user.ID, "first-verification"); err != nil {
+		t.Fatal(err)
+	}
+	reset("reset-1")
+	if u, _ := st.GetUserByEmailVerificationToken("first-verification"); u == nil {
+		t.Error("the reset ended a first verification's link")
+	}
+	if err := st.SetPendingEmail(f.user.ID, "other@example.test", "change-link"); err != nil {
+		t.Fatal(err)
+	}
+	reset("reset-2")
+	if _, _, ok, err := st.ConfirmPendingEmail(f.user.ID, "change-link"); ok || err != nil {
+		t.Errorf("the pending address was confirmed after the reset (ok=%v err=%v)", ok, err)
+	}
+	if u, err := st.GetUserByID(f.user.ID); err != nil || u.PendingEmail != "" {
+		t.Errorf("pending address still set (err=%v)", err)
+	}
+}
+
+// One refused value leaves every setting of the save as it was.
+func TestIntegrationSetSettingsByIsAllOrNothing(t *testing.T) {
+	db, st := integrationDB(t)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM settings WHERE key IN ('itest.host', 'itest.name')`) })
+	if err := st.SetSettingsBy([]store.SettingPair{{Key: "itest.host", Value: "old"}, {Key: "itest.name", Value: "a"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSettingsBy([]store.SettingPair{{Key: "itest.host", Value: "new"}, {Key: "itest.name", Value: "\x00"}}, ""); err == nil {
+		t.Fatal("Postgres took a NUL byte")
+	}
+	if v, err := store.FreshSettings(st)("itest.host"); err != nil || v != "old" {
+		t.Errorf("host %q after the failed save (err=%v), want old", v, err)
 	}
 }
 

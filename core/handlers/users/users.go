@@ -430,6 +430,15 @@ func (h *UserHandler) ResetUserPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// An address change still waiting for its confirmation may have been asked
+	// for by whoever had the account; its link would move the next password
+	// reset to them. Withdrawn first, so a failure is retried with the reset.
+	if target.PendingEmail != "" {
+		if err := h.d.Store.SetPendingEmail(id, "", ""); err != nil {
+			httpx.SendJSONError(w, "Failed to withdraw the pending email change; the password was not changed", 500)
+			return
+		}
+	}
 	if err := h.d.Store.UpdateUserPassword(id, string(hashed)); err != nil {
 		httpx.SendJSONError(w, "Failed to update password", 500)
 		return

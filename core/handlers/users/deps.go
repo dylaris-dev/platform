@@ -22,6 +22,8 @@ type Deps struct {
 	CoreStorage *corestorage.Manager
 	Gateway     services.GatewayProvider
 	WarpPeers   services.WarpPeerDisconnector
+	// StoreEnabled marks the hosted build, the only one with a demo account.
+	StoreEnabled bool
 
 	// The three below still live in the root handlers package (auth, totp,
 	// account mail; R6/R7 move them) and reach this package as functions.

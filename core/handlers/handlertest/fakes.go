@@ -78,6 +78,8 @@ func (f *ForeignStore) GetAccountGrant(string, string) (*store.ServerGrant, erro
 type SettingsStore struct {
 	store.Store
 	KV map[string]string
+	// SetErr fails SetSettingsBy.
+	SetErr error
 }
 
 // NewSettingsStore returns a SettingsStore with an empty map.
@@ -89,6 +91,17 @@ func (f *SettingsStore) GetSetting(key string) (string, error) { return f.KV[key
 
 func (f *SettingsStore) SetSettingBy(key, value, _ string) error {
 	return f.SetSetting(key, value)
+}
+
+// SetSettingsBy is all or nothing, like the store's transaction.
+func (f *SettingsStore) SetSettingsBy(pairs []store.SettingPair, _ string) error {
+	if f.SetErr != nil {
+		return f.SetErr
+	}
+	for _, p := range pairs {
+		f.KV[p.Key] = p.Value
+	}
+	return nil
 }
 
 func (f *SettingsStore) SetSetting(key, value string) error {

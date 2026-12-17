@@ -105,6 +105,13 @@ func (h *UserEmailHandler) SetEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before the write: a changed address whose confirmation is then not sent
+	// locks the account out.
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
+
 	// Read before the write: the notice goes to the address being replaced.
 	oldEmail := target.Email
 	if err := h.d.Store.SetUserEmail(id, email); err != nil {
@@ -123,7 +130,7 @@ func (h *UserEmailHandler) SetEmail(w http.ResponseWriter, r *http.Request) {
 	// Send the verification the account now needs. Only when the policy
 	// requires one: without it the account is usable immediately and an
 	// unexpected "confirm your account" mail would be noise.
-	verifySent := sendChangedEmailVerification(h.d.Store, h.d.FrontendURL, id, email, target.Username, "admin-email-change")
+	verifySent := policy.EmailVerifyRequired && sendChangedEmailVerification(h.d.Store, h.d.FrontendURL, id, email, target.Username, "admin-email-change")
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":         true,
@@ -187,11 +194,11 @@ func NotifyPasswordChanged(st store.Store, frontendURL string, email, username s
 // address changed, and reports whether one went out.
 //
 // Shared by the two doors that change an address - the admin screen and the
-// account's own profile - because they have to agree. Only when the policy
-// requires verification: without it the account is usable immediately and an
-// unexpected "confirm your account" mail would be noise.
+// account's own profile - because they have to agree. Both call it only when
+// the policy requires verification: without it the account is usable
+// immediately and an unexpected "confirm your account" mail would be noise.
 func sendChangedEmailVerification(st store.Store, frontendURL string, userID, email, username, source string) bool {
-	if email == "" || !services.LoadAuthPolicy(st).EmailVerifyRequired {
+	if email == "" {
 		return false
 	}
 	token, err := randomToken(32)

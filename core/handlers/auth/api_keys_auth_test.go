@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,7 +94,7 @@ func grantKey(serverID int, userID string) string { return fmt.Sprintf("%d:%s", 
 func (f *apiKeysAuthFakeStore) GetAPIKeyByHash(hash string) (*models.APIKey, error) {
 	k, ok := f.keysByHash[hash]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, store.ErrAPIKeyNotFound
 	}
 	return k, nil
 }
@@ -112,7 +113,7 @@ func (f *apiKeysAuthFakeStore) GetUserByID(id string) (*models.User, error) {
 		if f.anyUserReauths && f.users == nil && id != "" {
 			return &models.User{ID: id, Password: reauthTestHash}, nil
 		}
-		return nil, errors.New("user not found")
+		return nil, sql.ErrNoRows
 	}
 	return u, nil
 }
@@ -123,7 +124,7 @@ func (f *apiKeysAuthFakeStore) GetServerByUUID(uuid string) (*models.Server, err
 	}
 	srv, ok := f.servers[uuid]
 	if !ok {
-		return nil, errors.New("server not found")
+		return nil, sql.ErrNoRows
 	}
 	return srv, nil
 }
@@ -149,7 +150,7 @@ func (f *apiKeysAuthFakeStore) GetServerByID(id int) (*models.Server, error) {
 			return s, nil
 		}
 	}
-	return nil, errors.New("server not found")
+	return nil, sql.ErrNoRows
 }
 
 func (f *apiKeysAuthFakeStore) GetServerGrant(serverID int, userID string) (*store.ServerGrant, error) {

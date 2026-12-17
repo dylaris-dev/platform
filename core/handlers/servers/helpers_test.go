@@ -249,7 +249,8 @@ func (f *demoStaffStore) GetPanelRole(int) (*store.PanelRole, error) {
 	return &store.PanelRole{Capabilities: f.roleC}, nil
 }
 
-func (f *demoStaffStore) SetSetting(string, string) error { return nil }
+func (f *demoStaffStore) GetSetting(string) (string, error) { return "", nil }
+func (f *demoStaffStore) SetSetting(string, string) error   { return nil }
 
 // memberDeleteStore gives the caller members.delete on server 5 through a role.
 type memberDeleteStore struct{ *revokeStore }

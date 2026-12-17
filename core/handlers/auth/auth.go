@@ -176,6 +176,13 @@ func (h *AuthHandler) DemoLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "Demo account unavailable", http.StatusNotFound)
 		return
 	}
+	// The setting above may come from the cached snapshot. Clearing the demo
+	// account ends its sessions, so one signed from a stale setting right after
+	// would be a public session that is no longer read-only.
+	if current, _ := store.FreshSettings(h.d.Store)(demo.AccountUUIDSetting); current != u.ID {
+		httpx.SendJSONError(w, "Demo is not enabled", http.StatusNotFound)
+		return
+	}
 	token, err := h.IssueToken(u.Username, false, sessionKey(u))
 	if err != nil {
 		httpx.SendJSONError(w, "Failed to issue token", http.StatusInternalServerError)
@@ -707,7 +714,10 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// the UI can offer a "resend verification email" button instead of a
 	// generic auth error. Admins still get to log in even when unverified —
 	// otherwise a misconfigured SMTP would lock everyone out.
-	policy := services.LoadAuthPolicy(h.d.Store)
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
 	if policy.EmailVerifyRequired && !user.IsAdmin && user.EmailVerifiedAt == nil {
 		w.WriteHeader(http.StatusForbidden)
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -726,8 +736,7 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	// panel. Admins enforcing 2FA on themselves still works: they get the
 	// setup token like anyone else.
 	if !user.Is2FAEnabled {
-		needs2FA := (user.IsAdmin && policy.Require2FAForAdmins) || policy.Require2FAForAllUsers
-		if needs2FA {
+		if policy.Requires2FA(user.IsAdmin) {
 			setupExp := time.Now().Add(15 * time.Minute)
 			setupClaims := &Claims{
 				Username:         user.Username,
@@ -889,10 +898,11 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.OldPassword)); err != nil {
-		// 403, not 401: the panel reads a 401 as an expired session and signs
-		// the user out instead of showing this.
-		httpx.SendJSONError(w, "Invalid current password", http.StatusForbidden)
+	if !h.ownPasswordOK(w, user, req.OldPassword, "Invalid current password") {
+		return
+	}
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
 		return
 	}
 
@@ -913,7 +923,7 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 			if newEmail == "" {
 				// Removing the address would lock the account out at its next
 				// sign-in with nowhere to send the confirmation it then needs.
-				if services.LoadAuthPolicy(h.d.Store).EmailVerifyRequired && !isAdmin {
+				if policy.EmailVerifyRequired && !isAdmin {
 					httpx.SendJSONError(w, "An email address is required on this platform", http.StatusBadRequest)
 					return
 				}
@@ -992,7 +1002,7 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 	if req.NewPassword != nil && *req.NewPassword != "" {
 		// Enforce the same length policy the register + reset paths apply; this
 		// self-service field previously accepted any non-empty password.
-		if min := services.LoadAuthPolicy(h.d.Store).PasswordMinLength; len(*req.NewPassword) < min {
+		if min := policy.PasswordMinLength; len(*req.NewPassword) < min {
 			httpx.SendJSONError(w, fmt.Sprintf("Password must be at least %d characters", min), http.StatusBadRequest)
 			return
 		}
@@ -1034,7 +1044,7 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 	// at its next sign-in by any typo, with the link on its way to a mailbox
 	// nobody reads and only an admin able to help.
 	pendingSet := false
-	if emailChanged && newEmail != "" && services.LoadAuthPolicy(h.d.Store).EmailVerifyRequired {
+	if emailChanged && newEmail != "" && policy.EmailVerifyRequired {
 		token, terr := randomToken(32)
 		if terr != nil {
 			httpx.SendJSONError(w, "Update failed", 500)
@@ -1125,7 +1135,7 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 		}
 		audit.LogIdentity(h.d.Store, r, audit.AuditEventUserEmailChanged, user.ID, user.ID, nil)
 		notifyAddressChanged(h.d.Store, h.d.FrontendURL, oldEmail, newEmail, user.Username)
-		emailVerifySent = sendChangedEmailVerification(h.d.Store, h.d.FrontendURL, user.ID, newEmail, user.Username, "profile-email-change")
+		emailVerifySent = policy.EmailVerifyRequired && sendChangedEmailVerification(h.d.Store, h.d.FrontendURL, user.ID, newEmail, user.Username, "profile-email-change")
 	}
 	if passwordChanged {
 		// To the address the account had BEFORE this save: when one save
@@ -1149,7 +1159,9 @@ func (h *AuthHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Reques
 		out["message"] = "Profile updated. We sent a link to your new address - confirm it before you next sign in."
 	}
 	if passwordChanged {
-		if fresh, terr := h.IssueToken(user.Username, user.IsAdmin, sessionKey(user)); terr == nil {
+		if !h.mayHoldSession(user) {
+			out["message"] = "Password changed. Sign in again to set up two-factor authentication, which this platform requires."
+		} else if fresh, terr := h.IssueToken(user.Username, user.IsAdmin, sessionKey(user)); terr == nil {
 			out["token"] = fresh
 			// The cookie has to be replaced too, or the caller keeps sending
 			// the one their own password change just invalidated and is thrown
@@ -1321,12 +1333,44 @@ func endSessionsAfter(st store.Store, user *models.User, what string) {
 // change in settings gives. A failure is logged, not answered: the change
 // itself has happened, and signing in again recovers.
 func (h *AuthHandler) reissueOwnSession(w http.ResponseWriter, r *http.Request, user *models.User) {
+	if !h.mayHoldSession(user) {
+		return
+	}
 	fresh, err := h.IssueToken(user.Username, user.IsAdmin, sessionKey(user))
 	if err != nil {
 		log.Printf("auth: could not re-issue a session for %s: %v", user.Username, err)
 		return
 	}
 	setSessionCookie(w, r, fresh, int(sessionTTL.Seconds()))
+}
+
+// mayHoldSession reports whether the login would give this account a session
+// as it stands now, for the handlers that replace the caller's. The 2FA policy
+// is enforced at login only, so a session handed out past it lasted up to 90
+// days without a second factor. Without one the caller signs in again and is
+// taken through the enrolment there.
+func (h *AuthHandler) mayHoldSession(user *models.User) bool {
+	if user.Is2FAEnabled {
+		return true
+	}
+	policy, err := services.LoadAuthPolicy(h.d.Store)
+	if err != nil {
+		log.Printf("auth: no new session for %s, the policy could not be read: %v", user.Username, err)
+		return false
+	}
+	return !policy.Requires2FA(user.IsAdmin)
+}
+
+// enforcedPolicy loads the policy for a handler that enforces it, answering
+// 503 when it could not be read rather than deciding with the defaults.
+func enforcedPolicy(w http.ResponseWriter, st store.Store) (services.AuthPolicy, bool) {
+	policy, err := services.LoadAuthPolicy(st)
+	if err != nil {
+		log.Printf("auth: refusing, the auth policy could not be read: %v", err)
+		httpx.SendJSONError(w, "The sign-in settings could not be read. Try again in a moment.", http.StatusServiceUnavailable)
+		return policy, false
+	}
+	return policy, true
 }
 
 // SessionToken POST /api/auth/session-token - hands the caller a bearer copy of

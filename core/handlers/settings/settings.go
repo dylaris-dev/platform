@@ -978,6 +978,21 @@ func (h *SettingsHandler) SaveBeamSettings(w http.ResponseWriter, r *http.Reques
 	effectiveBw := req.BwLimit
 	if req.BwUpInternal > 0 || req.BwDownInternal > 0 {
 		effectiveBw = minNonZeroInt64(req.BwUpInternal, req.BwDownInternal)
+	} else if req.BwLimit > 0 {
+		// The panel posts back the limit this function derived from the splits.
+		// With both splits cleared since, it is not a limit anybody set, and
+		// taking it for one left the old cap in force with no way to remove it.
+		get, readErr := settingsReader(h.d.Store)
+		stored := func(k string) int64 { n, _ := strconv.ParseInt(get(k), 10, 64); return n }
+		derived := minNonZeroInt64(stored("beam.bw_up_internal"), stored("beam.bw_down_internal"))
+		if err := readErr(); err != nil {
+			log.Printf("beam settings: %v", err)
+			httpx.SendJSONError(w, "Could not read the stored Beam settings. Try again in a moment.", http.StatusServiceUnavailable)
+			return
+		}
+		if derived == req.BwLimit {
+			effectiveBw = 0
+		}
 	}
 
 	pairs := []struct{ k, v string }{
@@ -1357,11 +1372,6 @@ func (h *SettingsHandler) SaveRoutingMode(w http.ResponseWriter, r *http.Request
 
 // --- Warp Spoke Firewall Settings ---
 
-// WarpFirewallRedisKey is the fixed central-Redis key the warp leaders read and
-// poll for the admin-configured spoke destination-port allowlist. MUST stay
-// byte-identical to gateway/warp firewallAllowedPortsKey.
-const WarpFirewallRedisKey = "dylaris:warp:firewall:allowed_ports"
-
 type WarpFirewallSettings struct {
 	AllowedPorts string `json:"allowedPorts"` // comma-separated destination TCP ports the overlay leaders allow spokes to reach
 
@@ -1508,8 +1518,9 @@ func (h *SettingsHandler) SaveWarpFirewallSettings(w http.ResponseWriter, r *htt
 	}
 	propagated := true
 	if h.d.Redis != nil {
-		if rerr := h.d.Redis.Set(r.Context(), WarpFirewallRedisKey, norm, 0).Err(); rerr != nil {
-			log.Printf("warp-firewall: failed to publish allowlist to Redis (leaders keep the stale value until the next successful save): %v", rerr)
+		services.MarkNodeModeSave(r.Context(), h.d.Redis)
+		if rerr := h.d.Redis.Set(r.Context(), services.WarpFirewallRedisKey, norm, 0).Err(); rerr != nil {
+			log.Printf("warp-firewall: failed to publish allowlist to Redis (the node mode publisher retries within 30s): %v", rerr)
 			propagated = false
 		}
 	}
@@ -1518,13 +1529,11 @@ func (h *SettingsHandler) SaveWarpFirewallSettings(w http.ResponseWriter, r *htt
 		"settings": WarpFirewallSettings{AllowedPorts: norm, TunnelSubnets: subnets},
 	}
 	if !propagated {
-		// The Postgres row IS saved (source of truth for a later successful
-		// publish), but the warp leaders poll a fixed Redis key with no other
-		// reconcile path, so a failed publish leaves the OLD, wider allowlist
-		// live. Tell the admin instead of a bare success - silently pretending
-		// this succeeded would hide a firewall rule that never tightened.
+		// The Postgres row IS saved and the node mode publisher retries every
+		// 30 s, but until it gets through the leaders run the OLD, possibly
+		// wider allowlist. Tell the admin instead of a bare success.
 		resp["success"] = false
-		resp["error"] = "Saved, but failed to publish to the warp leaders. The previous allowlist is still active; retry the save."
+		resp["error"] = "Saved, but failed to publish to the warp leaders. The previous allowlist is still active; Core keeps retrying."
 	}
 	json.NewEncoder(w).Encode(resp)
 }

@@ -111,3 +111,8 @@ var DefaultBlockedRoutePrefixes = []string{
 // publish :25560 instead; a link then fails outright rather than quietly
 // degrading onto the overlay and looking healthy.
 const DefaultWarpSpokeAllowedPorts = "6379,25501,25551"
+
+// WarpFirewallRedisKey is the fixed central-Redis key the warp leaders read and
+// poll for the admin-configured spoke destination-port allowlist. MUST stay
+// byte-identical to gateway/warp firewallAllowedPortsKey.
+const WarpFirewallRedisKey = "dylaris:warp:firewall:allowed_ports"

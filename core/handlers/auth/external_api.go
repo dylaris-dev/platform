@@ -14,6 +14,7 @@ import (
 	"dylaris-core/handlers/reqctx"
 	"dylaris-core/models"
 	"dylaris-core/services"
+	"dylaris-core/store"
 
 	"github.com/gorilla/mux"
 )
@@ -196,6 +197,31 @@ func (h *APIKeysHandler) APIKeyPowerGate(next http.HandlerFunc) http.HandlerFunc
 	}
 }
 
+// externalKeyCaps is what the calling KEY holds on the servers in its scope.
+// What a record shows is bounded by it as well as by the owner's access: the
+// JVM flags and the start command can carry secrets, and a key minted to read
+// stats got them because its owner may.
+func externalKeyCaps(r *http.Request) *authz.Resolution {
+	key := reqctx.APIKeyFromContext(r)
+	if key == nil {
+		return authz.ResolveAPIKey(nil, false)
+	}
+	return authz.ResolveAPIKey(key.Scope.Permissions, true)
+}
+
+// keySFTPCap is what shows a key the node's address, an admin's key included:
+// a key has no admin short-circuit anywhere else either.
+const keySFTPCap = "sftp.access"
+
+// keySFTPAccess is access.SFTPAccess for a key: the node's address is the SFTP
+// address, so it takes sftp.access on the key too.
+func keySFTPAccess(caps *authz.Resolution, az *authz.Resolver, id authz.Identity) func(serverID int) bool {
+	if !caps.HasCap(keySFTPCap) {
+		return nil
+	}
+	return access.SFTPAccess(az, id)
+}
+
 // ListExternalServers GET /api/external/servers - the servers this KEY may act
 // on: the servers of its owner, narrowed to the allowlist of the key.
 //
@@ -234,6 +260,10 @@ func (h *APIKeysHandler) ListExternalServers(w http.ResponseWriter, r *http.Requ
 		inScope[u] = true
 	}
 	owner, err := h.d.Store.GetUserByID(ownerID)
+	if err != nil && !store.IsNoSuchRow(err) {
+		keyCheckUnavailable(w, err)
+		return
+	}
 	if err != nil || owner == nil {
 		httpx.SendJSONError(w, "Key owner is no longer valid", http.StatusUnauthorized)
 		return
@@ -248,13 +278,17 @@ func (h *APIKeysHandler) ListExternalServers(w http.ResponseWriter, r *http.Requ
 	// the full server record (start command, JVM flags, ports, node) in front
 	// of a key that only had to name the server.
 	servers = access.ApplyResolvedTabPermissions(h.d.Authz, servers, ownerID, owner.Username)
+	keyCaps := externalKeyCaps(r)
 	out := make([]models.Server, 0, len(allowed))
 	for _, s := range servers {
 		if inScope[s.UUID] {
+			if !keyCaps.HasCap(access.SettingsFieldsCap) {
+				access.RedactSettingsFields(&s)
+			}
 			out = append(out, s)
 		}
 	}
-	access.RedactNodeAddress(h.d.Store, func() bool { return services.GatewayRoutingEnabled(h.d.Store) }, access.SFTPAccess(h.d.Authz, authz.Identity{UserID: ownerID, Username: owner.Username}), out, owner.IsAdmin, ownerID)
+	access.RedactNodeAddress(h.d.Store, func() bool { return services.GatewayRoutingEnabled(h.d.Store) }, keySFTPAccess(keyCaps, h.d.Authz, authz.Identity{UserID: ownerID, Username: owner.Username}), out, owner.IsAdmin && keyCaps.HasCap(keySFTPCap), ownerID)
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "servers": out})
 }
 
@@ -263,17 +297,24 @@ func (h *APIKeysHandler) ListExternalServers(w http.ResponseWriter, r *http.Requ
 // both checked by the middleware, so this only has to load and answer.
 func (h *APIKeysHandler) GetExternalServer(w http.ResponseWriter, r *http.Request) {
 	srv, err := h.d.Store.GetServerByUUID(mux.Vars(r)["uuid"])
+	if err != nil && !store.IsNoSuchRow(err) {
+		keyCheckUnavailable(w, err)
+		return
+	}
 	if err != nil || srv == nil {
 		httpx.SendJSONError(w, "Server not found", http.StatusNotFound)
 		return
 	}
 	ownerID := APIKeyCallerID(r)
 	owner, oerr := h.d.Store.GetUserByID(ownerID)
+	keyCaps := externalKeyCaps(r)
 	isAdmin := oerr == nil && owner != nil && owner.IsAdmin
-	access.RedactNodeAddressOne(h.d.Store, func() bool { return services.GatewayRoutingEnabled(h.d.Store) }, access.SFTPAccess(h.d.Authz, authz.Identity{UserID: ownerID, IsAdmin: isAdmin}), srv, isAdmin, ownerID)
+	access.RedactNodeAddressOne(h.d.Store, func() bool { return services.GatewayRoutingEnabled(h.d.Store) }, keySFTPAccess(keyCaps, h.d.Authz, authz.Identity{UserID: ownerID, IsAdmin: isAdmin}), srv, isAdmin && keyCaps.HasCap(keySFTPCap), ownerID)
 	// Not short-cut on isAdmin: on a customer's machine the resolver treats an
 	// admin as a guest with whatever the owner granted.
-	if srv.OwnerID != ownerID {
+	if !keyCaps.HasCap(access.SettingsFieldsCap) {
+		access.RedactSettingsFields(srv)
+	} else if srv.OwnerID != ownerID {
 		if h.d.Authz == nil {
 			access.RedactSettingsFields(srv)
 		} else if res, rerr := h.d.Authz.Resolve(authz.Identity{UserID: ownerID, IsAdmin: isAdmin}, srv.ID); rerr != nil || !res.HasCap(access.SettingsFieldsCap) {

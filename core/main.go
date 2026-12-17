@@ -963,14 +963,6 @@ func main() {
 		domainReconciler.SetLeader(coreLeader)
 		domainReconciler.Start(context.Background())
 	}
-	// Publish the spoke firewall allowlist to the central Redis key the warp
-	// leaders read and poll, so a freshly (re)started leader gets the admin value
-	// rather than only its compiled-in fail-closed default. Always write (even
-	// the default) so a stale value from a previous install cannot linger.
-	if err := redisClient.Set(context.Background(), settings.WarpFirewallRedisKey, extras.settingsHandler.LoadWarpSpokeAllowedPorts(), 0).Err(); err != nil {
-		log.Printf("WARNING: failed to publish warp-firewall allowlist to Redis at boot; leaders may still be running a stale/compiled-in default until the next successful save: %v", err)
-	}
-
 	// gRPC Server for Node connections (NodeService)
 	grpcLookup := &nodegrpc.StoreAdapter{
 		GetByToken: func(token string) (int, bool, bool, error) {

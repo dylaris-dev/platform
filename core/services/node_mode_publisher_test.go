@@ -470,3 +470,31 @@ func TestSavesBumpTheSaveGeneration(t *testing.T) {
 		}
 	}
 }
+
+// The warp leaders poll their port allowlist from Redis and keep their
+// compiled default while it is missing. It was written at boot and on save
+// only, so after a Redis restart a restarted leader reopened ports the operator
+// had closed.
+func TestNodeModePublisherRepublishesTheWarpFirewall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		st     *settingsStub
+		seeded string
+		want   string
+	}{
+		{"saved list", &settingsStub{values: map[string]string{"warp_spoke_allowed_ports": "6379"}}, "", "6379"},
+		{"never saved", &settingsStub{}, "1234", DefaultWarpSpokeAllowedPorts},
+		{"unreadable keeps the published list", &settingsStub{errs: map[string]error{"warp_spoke_allowed_ports": errors.New("down")}}, "6379", "6379"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rdb := newQueueTestRedis(t)
+			if tc.seeded != "" {
+				rdb.Set(context.Background(), WarpFirewallRedisKey, tc.seeded, 0)
+			}
+			NewNodeModePublisher(tc.st, rdb).Publish(context.Background())
+			if got, _ := rdb.Get(context.Background(), WarpFirewallRedisKey).Result(); got != tc.want {
+				t.Errorf("allowlist %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

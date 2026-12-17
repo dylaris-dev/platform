@@ -70,7 +70,8 @@ func (externalServerStore) GetUserByID(id string) (*models.User, error) {
 }
 func (externalServerStore) GetSetting(string) (string, error) { return "", nil }
 
-// The external single-server route applies the same rule to the key's owner.
+// The external single-server route applies the same rule to the key's owner, on
+// top of what the key itself carries.
 func TestExternalServerBlanksSettingsFieldsWithoutTheSettingsCap(t *testing.T) {
 	resolver := authz.NewResolver(tabListAuthzStore{grants: map[int]*store.ServerGrant{
 		1: {CapOverrides: store.CapOverrides{Grant: []string{"overview.read", "console.read"}}},
@@ -80,7 +81,8 @@ func TestExternalServerBlanksSettingsFieldsWithoutTheSettingsCap(t *testing.T) {
 		h := auth.NewAPIKeysHandler(auth.Deps{Store: externalServerStore{}, Authz: resolver})
 		r := httptest.NewRequest("GET", "/api/external/servers/u", nil)
 		r = mux.SetURLVars(r, map[string]string{"uuid": "u"})
-		r = r.WithContext(reqctx.WithAPIKey(r.Context(), &models.APIKey{ID: 1, UserID: caller}, false))
+		r = r.WithContext(reqctx.WithAPIKey(r.Context(), &models.APIKey{ID: 1, UserID: caller,
+			Scope: models.APIKeyScope{Permissions: []string{"server.settings.write"}}}, false))
 		rec := httptest.NewRecorder()
 		h.GetExternalServer(rec, r)
 		var out struct{ Server models.Server }

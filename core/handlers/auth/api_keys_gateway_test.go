@@ -42,7 +42,7 @@ func (f *rollFakeStore) GetAPIKeyByHash(hash string) (*models.APIKey, error) {
 	}
 	p, ok := f.prev[hash]
 	if !ok || !p.exp.After(f.now()) {
-		return nil, errors.New("not found")
+		return nil, store.ErrAPIKeyNotFound
 	}
 	for _, k := range f.keysByHash {
 		if k.ID == p.keyID && k.RevokedAt == nil && (k.ExpiresAt == nil || k.ExpiresAt.After(f.now())) {

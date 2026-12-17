@@ -147,6 +147,18 @@ func (p *NodeModePublisher) publish(ctx context.Context, tx *redis.Tx) error {
 		values["dylaris:"+setting] = v
 	}
 
+	// Same rule for the spoke firewall: a leader keeps its compiled default
+	// while the key is missing, so after a Redis restart a restarted leader
+	// reopened the ports an operator had closed.
+	switch v, err := getSetting("warp_spoke_allowed_ports"); {
+	case err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull):
+		log.Printf("node mode publisher: read warp_spoke_allowed_ports: %v (keeping the published value)", err)
+	case v == "":
+		values[WarpFirewallRedisKey] = DefaultWarpSpokeAllowedPorts
+	default:
+		values[WarpFirewallRedisKey] = v
+	}
+
 	// These only exist once an admin has saved them. An absent setting means
 	// the node's own compiled default is the intended value - placement agrees
 	// on sequential / 25565 / 0 / 0, the Link pair on auto_idle / 15 - so

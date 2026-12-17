@@ -15,9 +15,10 @@ import { ReauthFields, reauthReady } from '@/components/ReauthFields';
  * Asks the acting administrator for their own credential before an action that
  * hands somebody durable access.
  *
- * Core requires this on seven admin routes - setting an account's password,
+ * Core requires this on eight admin routes - setting an account's password,
  * removing its second factor, changing its address, creating a privileged
- * account, and the role, permission-flag and panel-role grants. Measured on
+ * account, the role, permission-flag and panel-role grants, and adding a
+ * capability to a panel role. Measured on
  * production before it did: an admin session alone, with no password, could
  * take over any account on the platform. The session-kill that covers a
  * password change does not reach it, because it ends the VICTIM's sessions

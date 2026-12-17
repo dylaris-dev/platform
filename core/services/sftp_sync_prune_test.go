@@ -30,11 +30,12 @@ type sftpPruneFakeStore struct {
 	fileMode string
 	// settings, keys, owners and billing are what the 2FA, key and suspension
 	// rules read; nil reads as nothing set.
-	settings  map[string]string
-	keys      map[string][]string
-	keysErr   error
-	owners    map[int]string
-	suspended map[string]bool
+	settings   map[string]string
+	settingErr error // GetSetting fails with this for the auth.* keys
+	keys       map[string][]string
+	keysErr    error
+	owners     map[int]string
+	suspended  map[string]bool
 }
 
 func (f *sftpPruneFakeStore) ListAllSSHKeys() (map[string][]string, error) { return f.keys, f.keysErr }
@@ -53,6 +54,9 @@ func (f *sftpPruneFakeStore) ListNodes() ([]models.Node, error) { return f.nodes
 func (f *sftpPruneFakeStore) GetSetting(key string) (string, error) {
 	if key == "file_access_mode" {
 		return f.fileMode, nil
+	}
+	if f.settingErr != nil && strings.HasPrefix(key, "auth.") {
+		return "", f.settingErr
 	}
 	return f.settings[key], nil
 }
@@ -246,5 +250,19 @@ func TestSyncPublishesNothingForAnExternalNode(t *testing.T) {
 	// The platform node beside it is unaffected.
 	if !mr.Exists("sftp:node:" + pruneNodeA + ":user:alice") {
 		t.Error("the platform node lost its server list")
+	}
+}
+
+// An account the policy requires to have 2FA is kept off SFTP passwords. The
+// policy read as "nothing required" when it could not be read, so one failed
+// settings read published every such password hash for a tick.
+func TestAnUnreadablePolicyPublishesNoPasswords(t *testing.T) {
+	fs := pruneFixture()
+	fs.settings = map[string]string{"auth.require_2fa_for_all_users": "true"}
+	fs.settingErr = errors.New("context deadline exceeded")
+	svc, mr := newSFTPPruneTest(t, fs)
+	svc.sync()
+	if key := redisacl.SFTPAuthKey(pruneNodeA, "alice"); mr.Exists(key) {
+		t.Fatalf("%s was published although the policy could not be read", key)
 	}
 }

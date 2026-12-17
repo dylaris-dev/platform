@@ -30,12 +30,14 @@ export async function createPanelRole(name: string, capabilities: string[]): Pro
     } catch (err) { return handleError(err) as any; }
 }
 
-export async function updatePanelRole(id: number, name: string, capabilities: string[]): Promise<{ success: boolean; role?: PanelRole; message?: string }> {
+// Adding a capability reaches everybody who holds the role, so Core asks for the
+// operator's own credential then. A rename or a removal needs none.
+export async function updatePanelRole(id: number, name: string, capabilities: string[], reauth?: { password: string; code: string }): Promise<{ success: boolean; role?: PanelRole; message?: string }> {
     try {
         const res = await fetch(`${API_URL}/admin/panel-roles/${id}`, {
             method: 'PATCH',
             headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, capabilities }),
+            body: JSON.stringify({ name, capabilities, reauth }),
         });
         return handleResponse(res) as any;
     } catch (err) { return handleError(err) as any; }

@@ -33,6 +33,7 @@ func TestAdminAccountActionsReauthenticate(t *testing.T) {
 		"SetUserRoleHandler":        "admin and support are durable power",
 		"SetUserPermissionsHandler": "the flags are rights of their own",
 		"SetUserPanelRoleHandler":   "a panel role is the level-1 grant; panelroles.write alone is effectively full admin",
+		"UpdatePanelRole":           "a capability added to a role goes to everybody who holds it",
 	}
 
 	// Every package under handlers/, at any depth: the handlers live in

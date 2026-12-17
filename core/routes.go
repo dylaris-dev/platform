@@ -856,6 +856,7 @@ func buildAPIRouter(appState *handlers.AppState, authHandler *auth.AuthHandler, 
 		CoreStorage:           appState.CoreStorage,
 		RoutingMigration:      appState.RoutingMigration,
 		FrontendURL:           appState.FrontendURL,
+		ReauthCodes:           auth.ReauthCodeVerifier(authDeps),
 		GatewayRemote:         appState.GatewayRemote,
 		RemoteGateway:         appState.RemoteGateway,
 		ResetGatewayRemote:    appState.ResetGatewayRemote,
@@ -899,16 +900,18 @@ func buildAPIRouter(appState *handlers.AppState, authHandler *auth.AuthHandler, 
 	// Built after WarpPeers above: the account delete drops the tenant's
 	// overlay peers through it, and Deps copies the field.
 	usersDeps := users.Deps{
-		Store:       appState.Store,
-		Redis:       appState.Redis,
-		Authz:       appState.Authz,
-		Events:      appState.Events,
-		CoreStorage: appState.CoreStorage,
-		Gateway:     appState.Gateway,
-		WarpPeers:   appState.WarpPeers,
-		ReauthCodes: auth.ReauthCodeVerifier(authDeps),
+		Store:        appState.Store,
+		Redis:        appState.Redis,
+		Authz:        appState.Authz,
+		Events:       appState.Events,
+		CoreStorage:  appState.CoreStorage,
+		Gateway:      appState.Gateway,
+		WarpPeers:    appState.WarpPeers,
+		StoreEnabled: appState.StoreEnabled,
+		ReauthCodes:  auth.ReauthCodeVerifier(authDeps),
 		PasswordMinLength: func() int {
-			return services.LoadAuthPolicy(appState.Store).PasswordMinLength
+			p, _ := services.LoadAuthPolicy(appState.Store) // an unreadable policy leaves the default minimum
+			return p.PasswordMinLength
 		},
 		NotifyPasswordChanged: func(email, username string) {
 			auth.NotifyPasswordChanged(appState.Store, appState.FrontendURL, email, username)

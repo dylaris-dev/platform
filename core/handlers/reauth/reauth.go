@@ -154,13 +154,14 @@ type AdminReauthRequest struct {
 // session-kill covers none of that: it ends the VICTIM's sessions, while the
 // attacker's borrowed admin session is the thing doing the asking.
 //
-// The seven call sites are the three takeovers (password, two-factor, email)
-// and the four grants of power (creating a privileged account, role,
-// permission flags, panel role).
+// The eight call sites are the three takeovers (password, two-factor, email)
+// and the five grants of power (creating a privileged account, role,
+// permission flags, panel role, adding a capability to a panel role).
 //
-// Three of them ask only when the call CHANGES something - role, permission
-// flags and email - because the panel re-sends the current values on every
-// save and a save that grants nothing is not what this guard is for. The other
+// Four of them ask only when the call CHANGES something - role, permission
+// flags, email and the role's capabilities - because the panel re-sends the
+// current values on every save and a save that grants nothing is not what this
+// guard is for. The other
 // four ask whenever they are called at all, since calling them IS the change.
 func RequireAdminReauth(w http.ResponseWriter, r *http.Request, st store.Store, verify CodeVerifier, body AdminReauthRequest) bool {
 	actorID, _ := r.Context().Value("userID").(string)

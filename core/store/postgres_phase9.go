@@ -12,7 +12,9 @@ import (
 // RCON config + API keys. Kept separate from main postgres.go so
 // the giant scan lists don't grow on every feature.
 
-var errAPIKeyNotFound = errors.New("api key not found")
+// ErrAPIKeyNotFound is an unknown key hash, or a key that is not the caller's
+// to revoke. Any other lookup error is a fault and says nothing about the key.
+var ErrAPIKeyNotFound = errors.New("api key not found")
 
 // ErrAPIKeyRollConflict: the key was rolled, revoked or expired since the
 // caller read it (or is not the caller's).
@@ -130,7 +132,7 @@ func (s *PostgresStore) GetAPIKeyByHash(hash string) (*models.APIKey, error) {
 			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW()))`, hash)
 	k, err := scanAPIKey(row)
 	if err == sql.ErrNoRows {
-		return nil, errAPIKeyNotFound
+		return nil, ErrAPIKeyNotFound
 	}
 	if err == nil && k.KeyHash != hash {
 		k.ViaPrevious = true
@@ -167,7 +169,7 @@ func (s *PostgresStore) RevokeAPIKey(id int, userID string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return errAPIKeyNotFound
+		return ErrAPIKeyNotFound
 	}
 	return nil
 }

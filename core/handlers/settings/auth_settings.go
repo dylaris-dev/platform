@@ -1,11 +1,14 @@
 package settings
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/mailer"
@@ -23,9 +26,17 @@ func NewAuthSettingsHandler(d Deps) *AuthSettingsHandler {
 
 // GetAuthPolicy GET /api/admin/settings/auth - PANEL settings.read (RequireCap at the route).
 func (h *AuthSettingsHandler) GetAuthPolicy(w http.ResponseWriter, r *http.Request) {
+	// An unreadable policy shown as the defaults would be written back as the
+	// policy by the next save.
+	policy, err := services.LoadAuthPolicy(h.d.Store)
+	if err != nil {
+		log.Printf("auth-settings: %v", err)
+		httpx.SendJSONError(w, "Could not read the authentication settings. Try again in a moment.", http.StatusServiceUnavailable)
+		return
+	}
 	out := map[string]interface{}{
 		"success": true,
-		"policy":  services.LoadAuthPolicy(h.d.Store),
+		"policy":  policy,
 	}
 	// Whether mail can be sent AT ALL, answered by loading the transport the
 	// real senders load rather than by inspecting settings keys. A second
@@ -117,28 +128,27 @@ func (h *AuthSettingsHandler) SaveAuthPolicy(w http.ResponseWriter, r *http.Requ
 	}
 
 	actorID, _ := r.Context().Value("userID").(string)
-	pairs := []struct{ k, v string }{
-		{"auth.registration_enabled", fmt.Sprintf("%t", p.RegistrationEnabled)},
-		{"auth.email_verify_required", fmt.Sprintf("%t", p.EmailVerifyRequired)},
-		{"auth.password_min_length", fmt.Sprintf("%d", p.PasswordMinLength)},
-		{"auth.require_2fa_for_admins", fmt.Sprintf("%t", p.Require2FAForAdmins)},
-		{"auth.require_2fa_for_all_users", fmt.Sprintf("%t", p.Require2FAForAllUsers)},
-		{"auth.password_reset_link_ttl_minutes", fmt.Sprintf("%d", p.PasswordResetLinkTTLMinutes)},
-		{"auth.security_questions_enabled", fmt.Sprintf("%t", p.SecurityQuestionsEnabled)},
-		{"auth.security_questions_required_at_signup", fmt.Sprintf("%t", p.SecurityQuestionsRequiredAtSignup)},
-		{"auth.security_questions_required_at_reset", fmt.Sprintf("%t", p.SecurityQuestionsRequiredAtReset)},
-		{"auth.security_questions_count", fmt.Sprintf("%d", p.SecurityQuestionsCount)},
-		{"auth.inactive_delete_enabled", fmt.Sprintf("%t", p.InactiveDeleteEnabled)},
-		{"auth.inactive_days_before_delete", fmt.Sprintf("%d", p.InactiveDaysBeforeDelete)},
-		{"auth.history_grace_extra_days", fmt.Sprintf("%d", p.HistoryGraceExtraDays)},
-		{"auth.delete_email_warning_days", fmt.Sprintf("%d", p.DeleteEmailWarningDays)},
-		{"auth.deletion_mode", p.DeletionMode},
+	pairs := []store.SettingPair{
+		{Key: "auth.registration_enabled", Value: fmt.Sprintf("%t", p.RegistrationEnabled)},
+		{Key: "auth.email_verify_required", Value: fmt.Sprintf("%t", p.EmailVerifyRequired)},
+		{Key: "auth.password_min_length", Value: fmt.Sprintf("%d", p.PasswordMinLength)},
+		{Key: "auth.require_2fa_for_admins", Value: fmt.Sprintf("%t", p.Require2FAForAdmins)},
+		{Key: "auth.require_2fa_for_all_users", Value: fmt.Sprintf("%t", p.Require2FAForAllUsers)},
+		{Key: "auth.password_reset_link_ttl_minutes", Value: fmt.Sprintf("%d", p.PasswordResetLinkTTLMinutes)},
+		{Key: "auth.security_questions_enabled", Value: fmt.Sprintf("%t", p.SecurityQuestionsEnabled)},
+		{Key: "auth.security_questions_required_at_signup", Value: fmt.Sprintf("%t", p.SecurityQuestionsRequiredAtSignup)},
+		{Key: "auth.security_questions_required_at_reset", Value: fmt.Sprintf("%t", p.SecurityQuestionsRequiredAtReset)},
+		{Key: "auth.security_questions_count", Value: fmt.Sprintf("%d", p.SecurityQuestionsCount)},
+		{Key: "auth.inactive_delete_enabled", Value: fmt.Sprintf("%t", p.InactiveDeleteEnabled)},
+		{Key: "auth.inactive_days_before_delete", Value: fmt.Sprintf("%d", p.InactiveDaysBeforeDelete)},
+		{Key: "auth.history_grace_extra_days", Value: fmt.Sprintf("%d", p.HistoryGraceExtraDays)},
+		{Key: "auth.delete_email_warning_days", Value: fmt.Sprintf("%d", p.DeleteEmailWarningDays)},
+		{Key: "auth.deletion_mode", Value: p.DeletionMode},
 	}
-	for _, kv := range pairs {
-		if err := h.d.Store.SetSettingBy(kv.k, kv.v, actorID); err != nil {
-			httpx.SendJSONError(w, "Failed to save: "+kv.k, http.StatusInternalServerError)
-			return
-		}
+	if err := h.d.Store.SetSettingsBy(pairs, actorID); err != nil {
+		log.Printf("auth-settings: save failed: %v", err)
+		httpx.SendJSONError(w, "Failed to save the authentication settings", http.StatusInternalServerError)
+		return
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "policy": p})
 }
@@ -249,6 +259,33 @@ func smtpCredentialRebound(dto SMTPConfigDTO, purpose string, get func(string) s
 		strings.TrimSpace(dto.Username) != get("smtp."+purpose+".username")
 }
 
+// hasControl reports a control character in any of the values. Postgres text
+// refuses a NUL, so one such field used to fail a save half way.
+func hasControl(vals ...string) bool {
+	for _, v := range vals {
+		if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsReader reads several settings from one fresh snapshot, with the first
+// failed read kept apart from a key that was never saved: to a rebind guard the
+// two looked the same, "no stored password", and it stood aside.
+func settingsReader(st store.Store) (get func(string) string, readErr func() error) {
+	read := store.FreshSettings(st)
+	var failed error
+	get = func(k string) string {
+		v, err := read(k)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull) && failed == nil {
+			failed = fmt.Errorf("read %s: %w", k, err)
+		}
+		return v
+	}
+	return get, func() error { return failed }
+}
+
 // SaveSMTPConfig PUT /api/admin/settings/smtp - PANEL settings.write (RequireCap at the route).
 func (h *AuthSettingsHandler) SaveSMTPConfig(w http.ResponseWriter, r *http.Request) {
 	var dto SMTPConfigDTO
@@ -274,47 +311,50 @@ func (h *AuthSettingsHandler) SaveSMTPConfig(w http.ResponseWriter, r *http.Requ
 
 	actorID, _ := r.Context().Value("userID").(string)
 	purpose := "default"
-	get := func(k string) string {
-		v, _ := h.d.Store.GetSetting(k)
-		return v
+	if hasControl(dto.Host, dto.Username, dto.FromEmail, dto.FromName) {
+		httpx.SendJSONError(w, "Host, username and sender must not contain control characters", http.StatusBadRequest)
+		return
 	}
-	if smtpCredentialRebound(dto, purpose, get) {
+	get, readErr := settingsReader(h.d.Store)
+	rebound := smtpCredentialRebound(dto, purpose, get)
+	if err := readErr(); err != nil {
+		log.Printf("smtp settings: %v", err)
+		httpx.SendJSONError(w, "Could not read the stored mail settings. Try again in a moment.", http.StatusServiceUnavailable)
+		return
+	}
+	if rebound {
 		httpx.SendJSONError(w, "the SMTP host, port or username changed, so the stored password cannot be reused - re-enter the password with this change", http.StatusBadRequest)
 		return
 	}
-	pairs := []struct{ k, v string }{}
+	pairs := []store.SettingPair{}
 	if provider != "" {
-		pairs = append(pairs, struct{ k, v string }{mailer.SettingKeyProvider, provider})
+		pairs = append(pairs, store.SettingPair{Key: mailer.SettingKeyProvider, Value: provider})
 	}
-	pairs = append(pairs, []struct{ k, v string }{
-		{"smtp." + purpose + ".host", strings.TrimSpace(dto.Host)},
-		{"smtp." + purpose + ".port", fmt.Sprintf("%d", dto.Port)},
-		{"smtp." + purpose + ".username", strings.TrimSpace(dto.Username)},
-		{"smtp." + purpose + ".from_email", strings.TrimSpace(dto.FromEmail)},
-		{"smtp." + purpose + ".from_name", strings.TrimSpace(dto.FromName)},
-		{"smtp." + purpose + ".encryption", enc},
+	pairs = append(pairs, []store.SettingPair{
+		{Key: "smtp." + purpose + ".host", Value: strings.TrimSpace(dto.Host)},
+		{Key: "smtp." + purpose + ".port", Value: fmt.Sprintf("%d", dto.Port)},
+		{Key: "smtp." + purpose + ".username", Value: strings.TrimSpace(dto.Username)},
+		{Key: "smtp." + purpose + ".from_email", Value: strings.TrimSpace(dto.FromEmail)},
+		{Key: "smtp." + purpose + ".from_name", Value: strings.TrimSpace(dto.FromName)},
+		{Key: "smtp." + purpose + ".encryption", Value: enc},
 	}...)
-	for _, kv := range pairs {
-		if err := h.d.Store.SetSettingBy(kv.k, kv.v, actorID); err != nil {
-			httpx.SendJSONError(w, "Failed to save: "+kv.k, http.StatusInternalServerError)
-			return
-		}
-	}
 	// Empty password on save means "leave it as-is" — avoids accidentally
 	// wiping the secret when an admin re-opens the form to flip from_name.
 	if dto.Password != "" {
-		if err := h.d.Store.SetSettingBy("smtp."+purpose+".password", dto.Password, actorID); err != nil {
-			httpx.SendJSONError(w, "Failed to save password", http.StatusInternalServerError)
-			return
-		}
+		pairs = append(pairs, store.SettingPair{Key: "smtp." + purpose + ".password", Value: dto.Password})
 	}
 	// Same rule for the Resend key: blank means keep. Switching provider back
 	// and forth must not cost the credential.
 	if strings.TrimSpace(dto.ResendAPIKey) != "" {
-		if err := h.d.Store.SetSettingBy(mailer.SettingKeyResendAPIKey, strings.TrimSpace(dto.ResendAPIKey), actorID); err != nil {
-			httpx.SendJSONError(w, "Failed to save the Resend API key", http.StatusInternalServerError)
-			return
-		}
+		pairs = append(pairs, store.SettingPair{Key: mailer.SettingKeyResendAPIKey, Value: strings.TrimSpace(dto.ResendAPIKey)})
+	}
+	// All or nothing: written one by one, a save that failed after the host and
+	// before the password left the new host beside the OLD password, and the
+	// next mail sent it there - the rebind refused above.
+	if err := h.d.Store.SetSettingsBy(pairs, actorID); err != nil {
+		log.Printf("smtp settings: save failed: %v", err)
+		httpx.SendJSONError(w, "Failed to save the mail settings", http.StatusInternalServerError)
+		return
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{

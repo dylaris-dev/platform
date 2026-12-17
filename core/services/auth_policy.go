@@ -1,6 +1,8 @@
 package services
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"dylaris-core/store"
@@ -70,70 +72,89 @@ var defaultAuthPolicy = AuthPolicy{
 // LoadAuthPolicy reads the auth.* settings with default fallback. Shared by the
 // login, registration, account and settings handlers, which re-check the
 // policy on every request.
-func LoadAuthPolicy(st store.Store) AuthPolicy {
+//
+// A setting that is not stored is its default; one that could not be READ is an
+// error. The defaults are the permissive answer (no forced 2FA, no verified
+// address, no security answers at reset), so a caller that enforces the policy
+// refuses on it: one slow settings read used to switch all of it off.
+func LoadAuthPolicy(st store.Store) (AuthPolicy, error) {
 	p := defaultAuthPolicy
-	if v, _ := st.GetSetting("auth.registration_enabled"); v != "" {
+	var failed error
+	read := func(key string) string {
+		v, err := st.GetSetting(key)
+		if err != nil && failed == nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrSettingNull) {
+			failed = fmt.Errorf("read %s: %w", key, err)
+		}
+		return v
+	}
+	if v := read("auth.registration_enabled"); v != "" {
 		p.RegistrationEnabled = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.email_verify_required"); v != "" {
+	if v := read("auth.email_verify_required"); v != "" {
 		p.EmailVerifyRequired = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.password_min_length"); v != "" {
+	if v := read("auth.password_min_length"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 4 && n <= 128 {
 			p.PasswordMinLength = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.require_2fa_for_admins"); v != "" {
+	if v := read("auth.require_2fa_for_admins"); v != "" {
 		p.Require2FAForAdmins = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.require_2fa_for_all_users"); v != "" {
+	if v := read("auth.require_2fa_for_all_users"); v != "" {
 		p.Require2FAForAllUsers = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.password_reset_link_ttl_minutes"); v != "" {
+	if v := read("auth.password_reset_link_ttl_minutes"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 5 && n <= 24*60 {
 			p.PasswordResetLinkTTLMinutes = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.security_questions_enabled"); v != "" {
+	if v := read("auth.security_questions_enabled"); v != "" {
 		p.SecurityQuestionsEnabled = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.security_questions_required_at_signup"); v != "" {
+	if v := read("auth.security_questions_required_at_signup"); v != "" {
 		p.SecurityQuestionsRequiredAtSignup = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.security_questions_required_at_reset"); v != "" {
+	if v := read("auth.security_questions_required_at_reset"); v != "" {
 		p.SecurityQuestionsRequiredAtReset = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.security_questions_count"); v != "" {
+	if v := read("auth.security_questions_count"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 1 && n <= 10 {
 			p.SecurityQuestionsCount = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.inactive_delete_enabled"); v != "" {
+	if v := read("auth.inactive_delete_enabled"); v != "" {
 		p.InactiveDeleteEnabled = v == "true"
 	}
-	if v, _ := st.GetSetting("auth.inactive_days_before_delete"); v != "" {
+	if v := read("auth.inactive_days_before_delete"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 7 && n <= 3650 {
 			p.InactiveDaysBeforeDelete = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.history_grace_extra_days"); v != "" {
+	if v := read("auth.history_grace_extra_days"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 && n <= 3650 {
 			p.HistoryGraceExtraDays = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.delete_email_warning_days"); v != "" {
+	if v := read("auth.delete_email_warning_days"); v != "" {
 		var n int
 		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n >= 0 && n <= 30 {
 			p.DeleteEmailWarningDays = n
 		}
 	}
-	if v, _ := st.GetSetting("auth.deletion_mode"); v == "hard_delete" || v == "anonymize" {
+	if v := read("auth.deletion_mode"); v == "hard_delete" || v == "anonymize" {
 		p.DeletionMode = v
 	}
-	return p
+	return p, failed
+}
+
+// Requires2FA reports whether an account must have a second factor enrolled
+// before it may hold a session.
+func (p AuthPolicy) Requires2FA(isAdmin bool) bool {
+	return p.Require2FAForAllUsers || (isAdmin && p.Require2FAForAdmins)
 }

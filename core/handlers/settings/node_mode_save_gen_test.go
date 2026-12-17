@@ -24,6 +24,7 @@ func TestSavesThatMirrorPublisherKeysBumpTheSaveGeneration(t *testing.T) {
 		{"beam", `{"enabled":true}`, (*SettingsHandler).SaveBeamSettings},
 		{"placement", `{"cpuOvercommitDefault":1,"ramOvercommitDefault":1}`, (*SettingsHandler).SavePlacementSettings},
 		{"routing mode", `{"mode":"gateway","fileMode":"beam"}`, (*SettingsHandler).SaveRoutingMode},
+		{"warp firewall", `{"allowedPorts":"6379"}`, (*SettingsHandler).SaveWarpFirewallSettings},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package settings
 
 import (
 	"dylaris-core/authz"
+	"dylaris-core/handlers/reauth"
 	"dylaris-core/services"
 	"dylaris-core/services/corestorage"
 	"dylaris-core/store"
@@ -23,6 +24,9 @@ type Deps struct {
 	CoreStorage      *corestorage.Manager
 	RoutingMigration *services.RoutingMigrationService
 	FrontendURL      string
+	// ReauthCodes checks the acting administrator's credential before a role
+	// gains capabilities.
+	ReauthCodes reauth.CodeVerifier
 	// GatewayRemote is the gateway provider mode; nil is local.
 	GatewayRemote func() (remote, known bool)
 	// RemoteGateway is the managed-gateway provider used while it is remote.

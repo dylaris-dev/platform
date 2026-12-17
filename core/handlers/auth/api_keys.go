@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -574,9 +575,15 @@ func (h *APIKeysHandler) apiKeyMiddleware(shape keyRouteShape, requiredPerm stri
 				return
 			}
 			key, err := h.d.Store.GetAPIKeyByHash(services.HashAPIKey(plaintext))
-			if err != nil {
+			if errors.Is(err, store.ErrAPIKeyNotFound) {
 				h.ipLimiter.Allow(ip, keyFailuresPerMin)
 				httpx.SendJSONError(w, "Invalid key", http.StatusUnauthorized)
+				return
+			}
+			if err != nil {
+				// Not an answer about the key: a 401 makes the caller drop a key
+				// that works, and charging its address outlives the fault.
+				keyCheckUnavailable(w, err)
 				return
 			}
 
@@ -592,7 +599,8 @@ func (h *APIKeysHandler) apiKeyMiddleware(shape keyRouteShape, requiredPerm stri
 				// A refusal is a failed attempt whatever the key: a valid key
 				// pointed at what it may not touch must be throttled like a
 				// guess, or each refusal is a free DB round and an audit write.
-				if keyRefusal(sw.status) {
+				// A 503 is ours, not an attempt of theirs.
+				if keyRefusal(sw.status) && sw.status != http.StatusServiceUnavailable {
 					h.ipLimiter.Allow(ip, keyFailuresPerMin)
 				}
 				h.auditKeyRequest(r, key, shape, uuidVar, requiredPerm, sw.status)
@@ -706,6 +714,10 @@ func (h *APIKeysHandler) ownerStillHolds(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	owner, err := h.d.Store.GetUserByID(key.UserID)
+	if err != nil && !store.IsNoSuchRow(err) {
+		keyCheckUnavailable(w, err)
+		return false
+	}
 	// An anonymized account's keys are revoked with it (AnonymizeUser); this
 	// covers a key that slipped past that, or an account anonymized before.
 	if err != nil || owner == nil || owner.DeletionStatus == "anonymized" {
@@ -760,6 +772,10 @@ func (h *APIKeysHandler) ownerStillHolds(w http.ResponseWriter, r *http.Request,
 	serverID := 0
 	if serverUUID != "" {
 		srv, serr := h.d.Store.GetServerByUUID(serverUUID)
+		if serr != nil && !store.IsNoSuchRow(serr) {
+			keyCheckUnavailable(w, serr)
+			return false
+		}
 		if serr != nil || srv == nil {
 			httpx.SendJSONError(w, "Server not found", http.StatusNotFound)
 			return false
@@ -781,6 +797,12 @@ func (h *APIKeysHandler) ownerStillHolds(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	return true
+}
+
+// keyCheckUnavailable answers a key request the database could not decide.
+func keyCheckUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("api key: check failed: %v", err)
+	httpx.SendJSONError(w, "Could not verify key authorization", http.StatusServiceUnavailable)
 }
 
 // --- Rate limiter ---

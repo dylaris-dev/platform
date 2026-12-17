@@ -8,6 +8,7 @@ import (
 	"dylaris-core/handlers/audit"
 	"dylaris-core/handlers/reauth"
 	"dylaris-core/services/beamaccess"
+	"dylaris-core/services/demo"
 
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/handlers/reqctx"
@@ -59,6 +60,10 @@ func (h *UserHandler) SetUserRoleHandler(w http.ResponseWriter, r *http.Request)
 	// already has is not a promotion: the panel re-sends it on every save.
 	if req.Role != "user" && req.Role != previousRole && !reqctx.IsAdmin(r) {
 		httpx.SendJSONError(w, "Only an admin can give someone the admin or support role", http.StatusForbidden)
+		return
+	}
+
+	if req.Role != "user" && !h.notTheDemoAccount(w, id) {
 		return
 	}
 
@@ -119,6 +124,23 @@ func (h *UserHandler) SetUserRoleHandler(w http.ResponseWriter, r *http.Request)
 		"success": true,
 		"role":    req.Role,
 	})
+}
+
+// notTheDemoAccount refuses to give staff rights to the demo account, and
+// answers the request itself. Anyone can open a demo session; the checks at
+// designation and at demo login miss the sessions already open, which would
+// hold the new rights at once.
+func (h *UserHandler) notTheDemoAccount(w http.ResponseWriter, id string) bool {
+	isDemo, err := demo.IsAccountChecked(h.d.Store, h.d.StoreEnabled, id)
+	if err != nil {
+		httpx.SendJSONError(w, "Could not check the demo account setting. Try again in a moment.", http.StatusServiceUnavailable)
+		return false
+	}
+	if isDemo {
+		httpx.SendJSONError(w, "This is the public demo account. Choose another demo account in the settings before giving it staff rights.", http.StatusConflict)
+		return false
+	}
+	return true
 }
 
 type setPermissionsRequest struct {
@@ -271,6 +293,9 @@ func (h *UserHandler) SetUserPanelRoleHandler(w http.ResponseWriter, r *http.Req
 			httpx.SendJSONError(w, "Panel role not found", 404)
 			return
 		}
+	}
+	if (req.PanelRoleID != nil || len(req.GrantCaps) > 0) && !h.notTheDemoAccount(w, id) {
+		return
 	}
 	// A panel role is the level-1 grant - panelroles.write alone is effectively
 	// full admin - so this asks every time rather than comparing against the

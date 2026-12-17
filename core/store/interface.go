@@ -774,6 +774,10 @@ type Store interface {
 	// callers can keep using SetSetting (updated_by = NULL) — only new flows
 	// that care about audit need this variant.
 	SetSettingBy(key, value string, updatedBy string) error
+	// SetSettingsBy stores several settings in one transaction, all or none.
+	// For values that only mean something together, such as a credential and
+	// the host it is sent to. An empty updatedBy stores NULL.
+	SetSettingsBy(pairs []SettingPair, updatedBy string) error
 
 	// --- Email verification + login tracking ---
 	GetUserByEmail(email string) (*models.User, error)
@@ -794,7 +798,9 @@ type Store interface {
 	// --- Password reset ---
 	GetUserByPasswordResetToken(token string) (*models.User, error)
 	SetPasswordResetToken(userID string, token string, expiresAt, issueWhenExpiryAtOrBefore time.Time) (bool, error)
-	ClearPasswordResetToken(userID string) error
+	// BurnPasswordResetToken kills the given link, if it is still the
+	// account's current one. Its expiry stays, which keeps the mail cooldown.
+	BurnPasswordResetToken(userID, token string) error
 
 	// --- Security questions ---
 	// GetUserSecurityQuestions returns the question texts only (no hashes),

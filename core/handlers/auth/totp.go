@@ -89,6 +89,25 @@ const wrongPasswordReauthLimit = 10
 
 func wrongPasswordReauthKey(userID string) string { return "auth:reauth_pw_wrong:" + userID }
 
+// ownPasswordOK checks the caller's own password for the handlers that do not
+// go through reauth.RequireReauth, on the same per-account count: a password
+// guessed here is the one that opens everything behind that check. It writes
+// the refusal. 403, not 401: the panel reads a 401 as an expired session and
+// signs the user out instead of showing it.
+func (h *AuthHandler) ownPasswordOK(w http.ResponseWriter, user *models.User, password, wrong string) bool {
+	limit := ReauthCodeVerifier(h.d)
+	if !limit.ReservePassword(user.ID) {
+		httpx.SendJSONError(w, "Too many wrong passwords. Try again in 15 minutes.", http.StatusTooManyRequests)
+		return false
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)) != nil {
+		httpx.SendJSONError(w, wrong, http.StatusForbidden)
+		return false
+	}
+	limit.ClearPassword(user.ID)
+	return true
+}
+
 // codeCheckFailed answers a code check that could not be made.
 func codeCheckFailed(w http.ResponseWriter, err error) {
 	if errors.Is(err, reauth.ErrTooManyCodes) {
@@ -272,8 +291,7 @@ func (h *AuthHandler) VerifyTOTPHandler(w http.ResponseWriter, r *http.Request) 
 	// password is already proven for its bearer, and asking again would block the
 	// forced-enrolment flow behind a prompt the user just answered.
 	if reqctx.TokenPurpose(r) != "2fa_setup" {
-		if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
-			httpx.SendJSONError(w, "Invalid password", http.StatusForbidden)
+		if !h.ownPasswordOK(w, user, req.Password, "Invalid password") {
 			return
 		}
 	}
@@ -306,6 +324,7 @@ func (h *AuthHandler) VerifyTOTPHandler(w http.ResponseWriter, r *http.Request) 
 	// A session that predates the second factor was never asked for it. End
 	// them all; the caller keeps working on a fresh one. A setup token has no
 	// session to replace - the forced-enrolment page signs in afterwards.
+	user.Is2FAEnabled = true
 	endSessionsAfter(h.d.Store, user, "2FA turned on")
 	if reqctx.TokenPurpose(r) != "2fa_setup" {
 		h.reissueOwnSession(w, r, user)
@@ -343,8 +362,7 @@ func (h *AuthHandler) RegenerateBackupCodesHandler(w http.ResponseWriter, r *htt
 		httpx.SendJSONError(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
-		httpx.SendJSONError(w, "Invalid password", http.StatusForbidden)
+	if !h.ownPasswordOK(w, user, req.Password, "Invalid password") {
 		return
 	}
 	ok, err := h.verifyTOTPOrBackup(user, req.Code)
@@ -438,8 +456,7 @@ func (h *AuthHandler) DisableTOTPHandler(w http.ResponseWriter, r *http.Request)
 		httpx.SendJSONError(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
-		httpx.SendJSONError(w, "Invalid password", http.StatusForbidden)
+	if !h.ownPasswordOK(w, user, req.Password, "Invalid password") {
 		return
 	}
 	ok, err := h.verifyTOTPOrBackup(user, req.Code)
@@ -459,7 +476,8 @@ func (h *AuthHandler) DisableTOTPHandler(w http.ResponseWriter, r *http.Request)
 
 	audit.LogIdentity(h.d.Store, r, audit.AuditEvent2FADisabled, user.ID, user.ID, nil)
 	// Same as enabling: a change to the second factor ends every session of
-	// the account; the caller gets a fresh one.
+	// the account; the caller gets a fresh one, unless the policy wants 2FA.
+	user.Is2FAEnabled = false
 	endSessionsAfter(h.d.Store, user, "2FA turned off")
 	h.reissueOwnSession(w, r, user)
 

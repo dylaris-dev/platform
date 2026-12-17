@@ -486,13 +486,25 @@ function RoleModal({
     const [name, setName] = useState(role?.name ?? '');
     const [caps, setCaps] = useState<string[]>(role?.capabilities ?? []);
     const [saving, setSaving] = useState(false);
+    const { user: me } = useAppData();
 
     const handleSave = async () => {
         const trimmed = name.trim();
         if (!trimmed) { onError('Role name is required'); return; }
+        // Core asks for the operator's credential when a role gains rights.
+        // Cancelling leaves the dialog open and unchanged.
+        let reauth: Awaited<ReturnType<typeof reauthDialog>> = null;
+        if (role && caps.some(c => !role.capabilities.includes(c))) {
+            reauth = await reauthDialog({
+                title: 'Add rights to this panel role',
+                message: `Everybody who holds "${role.name}" gets the added rights at once.`,
+                twoFactorEnabled: !!me?.is2FAEnabled,
+            });
+            if (!reauth) return;
+        }
         setSaving(true);
         const res = role
-            ? await updatePanelRole(role.id, trimmed, caps)
+            ? await updatePanelRole(role.id, trimmed, caps, reauth ?? undefined)
             : await createPanelRole(trimmed, caps);
         setSaving(false);
         if (res.success) {

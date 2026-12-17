@@ -10,6 +10,7 @@ import (
 
 	"dylaris-core/handlers/handlertest"
 	"dylaris-core/services"
+	"dylaris-core/store"
 )
 
 func TestCacheConfigConfigured(t *testing.T) {
@@ -92,6 +93,13 @@ func (s *cacheStoreStub) SetSetting(k, v string) error {
 		return s.setErr
 	}
 	return s.SettingsStore.SetSetting(k, v)
+}
+
+func (s *cacheStoreStub) SetSettingsBy(pairs []store.SettingPair, by string) error {
+	if s.setErr != nil {
+		return s.setErr
+	}
+	return s.SettingsStore.SetSettingsBy(pairs, by)
 }
 
 // Core runs two replicas and a save reconfigures only the one that served it.

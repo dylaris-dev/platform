@@ -217,18 +217,19 @@ func sftpLoginAllowed(u models.User, p sftpAuthPolicy) bool {
 }
 
 // sftpAuthPolicy is the part of the panel's sign-in policy SFTP has to follow.
-// Read from the same settings LoadAuthPolicy reads.
+// Read through LoadAuthPolicy, whose error means "unknown" and not "nothing
+// required".
 type sftpAuthPolicy struct {
 	require2FAForAll, require2FAForAdmins, emailVerifyRequired bool
 }
 
-func loadSFTPAuthPolicy(st store.Store) sftpAuthPolicy {
-	is := func(key string) bool { v, _ := st.GetSetting(key); return v == "true" }
+func loadSFTPAuthPolicy(st store.Store) (sftpAuthPolicy, error) {
+	p, err := LoadAuthPolicy(st)
 	return sftpAuthPolicy{
-		require2FAForAll:    is("auth.require_2fa_for_all_users"),
-		require2FAForAdmins: is("auth.require_2fa_for_admins"),
-		emailVerifyRequired: is("auth.email_verify_required"),
-	}
+		require2FAForAll:    p.Require2FAForAllUsers,
+		require2FAForAdmins: p.Require2FAForAdmins,
+		emailVerifyRequired: p.EmailVerifyRequired,
+	}, err
 }
 
 // pruneStaleAuthKeys removes any sftp:auth:* key whose user is no longer in
@@ -304,7 +305,13 @@ func (s *SFTPSyncService) sync() {
 	// now go out per node, in step 2, to the nodes where the user actually has a
 	// server - which also means a user with no servers is published nowhere.
 	hashByUser := make(map[string]string, len(users))
-	policy := loadSFTPAuthPolicy(s.store)
+	policy, err := loadSFTPAuthPolicy(s.store)
+	if err != nil {
+		// What is published stays until its TTL; publishing on an unknown
+		// policy would put out passwords the policy keeps off SFTP.
+		log.Printf("SFTPSync: skipping this tick, the sign-in policy could not be read: %v", err)
+		return
+	}
 	// Who may use SFTP at all, and the keys of those who may. A key list that
 	// cannot be read this tick publishes none: a key that should be gone
 	// staying for a tick is worse than one that should be there missing for one.

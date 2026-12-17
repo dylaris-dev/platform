@@ -336,7 +336,10 @@ func testDeps(d Deps) Deps {
 	}
 	st := d.Store
 	d.ReauthCodes = auth.ReauthCodeVerifier(auth.Deps{Store: d.Store, Redis: d.Redis})
-	d.PasswordMinLength = func() int { return services.LoadAuthPolicy(st).PasswordMinLength }
+	d.PasswordMinLength = func() int {
+		p, _ := services.LoadAuthPolicy(st) // an unreadable policy leaves the default minimum
+		return p.PasswordMinLength
+	}
 	d.NotifyPasswordChanged = func(email, username string) { auth.NotifyPasswordChanged(st, "", email, username) }
 	return d
 }

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"dylaris-core/models"
 	"dylaris-core/store"
@@ -18,6 +19,7 @@ type resetAnswerStore struct {
 	store.Store
 	stored  string
 	cleared int
+	burnt   string
 	resets  int
 }
 
@@ -34,7 +36,11 @@ func (f *resetAnswerStore) GetUserByPasswordResetToken(string) (*models.User, er
 func (f *resetAnswerStore) GetUserSecurityQuestionsRaw(string) (string, error) {
 	return f.stored, nil
 }
-func (f *resetAnswerStore) ClearPasswordResetToken(string) error { f.cleared++; return nil }
+func (f *resetAnswerStore) BurnPasswordResetToken(_, token string) error {
+	f.cleared++
+	f.burnt = token
+	return nil
+}
 func (f *resetAnswerStore) ResetPasswordWithToken(string, string, string) (bool, error) {
 	f.resets++
 	return true, nil
@@ -96,10 +102,24 @@ func TestResetSecurityAnswersAreLimitedPerAccount(t *testing.T) {
 			if fs.cleared != tc.wantClear || fs.resets != tc.wantResets {
 				t.Fatalf("cleared=%d resets=%d, want cleared=%d resets=%d", fs.cleared, fs.resets, tc.wantClear, tc.wantResets)
 			}
-			// A burnt link takes its counter with it, and a right answer
-			// clears it, so neither leaves the next link short of tries.
-			if mr.Exists(resetAnswerKey("u1")) {
-				t.Fatal("the attempt counter outlived the outcome")
+			// A right answer clears the counter. A burnt link leaves it: with
+			// it gone, the next link - free to ask for - brought five fresh
+			// guesses, and so did a request already past the token read.
+			if got, want := mr.Exists(resetAnswerKey("u1")), tc.wantClear > 0; got != want {
+				t.Fatalf("attempt counter present = %v, want %v", got, want)
+			}
+			if tc.wantClear == 0 {
+				return
+			}
+			if fs.burnt != "abcdefghijklmnopqrstuvwxyz" {
+				t.Fatalf("burnt %q, want only the presented link", fs.burnt)
+			}
+			if rec := resetWithAnswer(h, "paris"); rec.Code != http.StatusGone || fs.resets != 0 {
+				t.Fatalf("a new link inside the window was tried: status %d, resets %d", rec.Code, fs.resets)
+			}
+			mr.FastForward(2 * time.Hour)
+			if rec := resetWithAnswer(h, "paris"); rec.Code != http.StatusOK {
+				t.Fatalf("after the window: status %d, want 200", rec.Code)
 			}
 		})
 	}

@@ -66,7 +66,7 @@ type securityQARequest struct {
 // Returns the question strings only. Frontend uses this on /register and
 // /reset-password to render the pickers.
 func (h *SecurityQuestionsHandler) GetPool(w http.ResponseWriter, r *http.Request) {
-	policy := services.LoadAuthPolicy(h.d.Store)
+	policy, _ := services.LoadAuthPolicy(h.d.Store) // display only; an unreadable policy reads as off
 	if !policy.SecurityQuestionsEnabled {
 		// Feature off — return empty pool so the frontend can simply skip
 		// the picker without a hard error.
@@ -126,7 +126,10 @@ func (h *SecurityQuestionsHandler) SetMyQuestions(w http.ResponseWriter, r *http
 		httpx.SendJSONError(w, "Unauthenticated", http.StatusUnauthorized)
 		return
 	}
-	policy := services.LoadAuthPolicy(h.d.Store)
+	policy, ok := enforcedPolicy(w, h.d.Store)
+	if !ok {
+		return
+	}
 	if !policy.SecurityQuestionsEnabled {
 		httpx.SendJSONError(w, "Security questions are disabled by the administrator", http.StatusForbidden)
 		return
