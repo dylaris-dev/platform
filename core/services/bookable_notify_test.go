@@ -13,6 +13,21 @@ type notifyFakeStore struct {
 	// own rows keyed "user:<id>|region|kind", for the tenants who have one.
 	own  map[string]*models.TrafficLimit
 	sent []models.Notification
+	// data is the data overage consent where it is set; unset follows the
+	// player consent, as the real column does.
+	data map[string]bool
+}
+
+func (f *notifyFakeStore) GetUserDataBillingEnabled(userID string) (bool, error) {
+	if v, ok := f.data[userID]; ok {
+		return v, nil
+	}
+	for _, b := range f.billing {
+		if b.UserID == userID {
+			return b.TrafficBillingEnabled, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *notifyFakeStore) ListUserBilling() ([]store.UserBilling, error) { return f.billing, nil }
@@ -211,6 +226,39 @@ func TestTrafficPurchaseNoticeCountsEveryUnit(t *testing.T) {
 				if !strings.Contains(got.Body, s) {
 					t.Errorf("body %q does not contain %q", got.Body, s)
 				}
+			}
+		})
+	}
+}
+
+// A change to the data (relay) ceiling is told to the tenants who agreed to be
+// charged for DATA traffic, which is its own consent; the player consent
+// decides only the player (edge) ceiling.
+func TestTrafficPurchaseNoticeFollowsTheConsentOfItsKind(t *testing.T) {
+	for _, c := range []struct {
+		kind string
+		want []string
+	}{
+		{TrafficKindRelay, []string{"data-only", "both"}},
+		{TrafficKindEdge, []string{"player-only", "both"}},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			st := &notifyFakeStore{
+				billing: []store.UserBilling{
+					billed("data-only", false, false, 1),
+					billed("player-only", true, false, 1),
+					billed("both", true, false, 1),
+					billed("neither", false, false, 1),
+				},
+				data: map[string]bool{"data-only": true, "player-only": false, "both": true},
+			}
+			NotifyTrafficPurchaseChanged(st, TrafficScopeDefault, "*", c.kind, unit(100), unit(200))
+			var got []string
+			for _, n := range st.sent {
+				got = append(got, n.UserID)
+			}
+			if strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Errorf("notified %v, want %v", got, c.want)
 			}
 		})
 	}

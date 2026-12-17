@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -31,6 +32,8 @@ type beamIssuerFakeStore struct {
 	managed  map[string]bool
 	settings map[string]string
 	keysErr  error
+	// settingErr fails every GetSetting, a DB fault.
+	settingErr error
 }
 
 func (f *beamIssuerFakeStore) ListBeamIssuerKeysByOwner(owner string) ([]models.BeamIssuerKey, error) {
@@ -88,7 +91,17 @@ func (f *beamIssuerFakeStore) ListWarpAPIKeysByOwner(owner string) ([]store.Warp
 	return out, nil
 }
 
-func (f *beamIssuerFakeStore) GetSetting(k string) (string, error) { return f.settings[k], nil }
+// GetSetting answers a never-saved key with sql.ErrNoRows, as the real store does.
+func (f *beamIssuerFakeStore) GetSetting(k string) (string, error) {
+	if f.settingErr != nil {
+		return "", f.settingErr
+	}
+	v, ok := f.settings[k]
+	if !ok {
+		return "", sql.ErrNoRows
+	}
+	return v, nil
+}
 
 func (f *beamIssuerFakeStore) GetTrafficUsage(userID string, period time.Time) (*store.TrafficUsage, error) {
 	return &store.TrafficUsage{UserID: userID, Period: period}, nil
@@ -234,6 +247,7 @@ func TestPublishBeamIssuersMaxConns(t *testing.T) {
 		setting string
 		want    interface{} // nil = field absent
 	}{
+		{"never-saved", float64(16)}, // no row at all: the real store answers sql.ErrNoRows
 		{"", float64(16)},
 		{"unlimited", nil},
 		{"0", float64(0)},
@@ -242,7 +256,9 @@ func TestPublishBeamIssuersMaxConns(t *testing.T) {
 	} {
 		t.Run(c.setting, func(t *testing.T) {
 			fs, rdb := beamIssuerFixture(t)
-			fs.settings["beam.tenant_max_conns"] = c.setting
+			if c.setting != "never-saved" {
+				fs.settings["beam.tenant_max_conns"] = c.setting
+			}
 			if err := PublishBeamIssuers(context.Background(), fs, rdb, time.Hour, "owner-a"); err != nil {
 				t.Fatal(err)
 			}
@@ -267,6 +283,21 @@ func TestPublishBeamIssuersDBFaultKeepsRecords(t *testing.T) {
 	}
 	if v, _ := rdb.Get(ctx, BeamIssuerKeyPrefix+beamKidA1).Result(); v != "previously published" {
 		t.Errorf("record = %q after a DB fault", v)
+	}
+}
+
+// A failed settings read is not "never saved": publish nothing rather than
+// a record with a guessed connection cap.
+func TestPublishBeamIssuersSettingFaultKeepsRecords(t *testing.T) {
+	fs, rdb := beamIssuerFixture(t)
+	ctx := context.Background()
+	rdb.Set(ctx, BeamIssuerKeyPrefix+beamKidA1, "previously published", 0)
+	fs.settingErr = errors.New("db down")
+	if err := PublishBeamIssuers(ctx, fs, rdb, time.Hour, "owner-a"); err == nil {
+		t.Fatal("want an error")
+	}
+	if v, _ := rdb.Get(ctx, BeamIssuerKeyPrefix+beamKidA1).Result(); v != "previously published" {
+		t.Errorf("record = %q after a settings fault", v)
 	}
 }
 

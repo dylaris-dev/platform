@@ -951,6 +951,9 @@ type Store interface {
 	// ListUsersDueForDeletion returns user IDs whose scheduled_at is <= now
 	// AND who are still in pending_deletion state.
 	ListUsersDueForDeletion(now time.Time) ([]string, error)
+	// DeleteUserIfDue is DeleteUser only while the account is still pending
+	// deletion and not an admin; otherwise ErrUserNotDue.
+	DeleteUserIfDue(id string) error
 	// CancelUserDeletion clears warning/scheduled stamps and resets status.
 	// Idempotent: safe to call on already-active users.
 	CancelUserDeletion(userID string) error

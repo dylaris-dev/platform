@@ -253,6 +253,17 @@ func (s *AutoDeleteService) processExecutions(ctx context.Context, p policySnaps
 		if s.sparedAsCustomer(userID, time.Now(), true) {
 			continue
 		}
+		// The list was read before the slow teardowns of the accounts ahead of
+		// this one. An account that signed in (cancelling its deletion) or was
+		// made an admin since is not due any more; the final write re-checks
+		// the same in SQL.
+		u, uerr := s.store.GetUserByID(userID)
+		if uerr != nil || u == nil || u.IsAdmin || u.DeletionStatus != "pending_deletion" {
+			if uerr != nil {
+				logErrf("auto-delete", "re-read userID=%s: %v; skipped this pass", userID, uerr)
+			}
+			continue
+		}
 		// Both modes, and this is not belt-and-braces: "anonymize" is the
 		// DEFAULT, and it keeps the row. Without this the person is gone from
 		// the panel while their link kit still authenticates against Redis and
@@ -278,11 +289,7 @@ func (s *AutoDeleteService) processExecutions(ctx context.Context, p policySnaps
 		// The id, username and address therefore go in the metadata, and the
 		// hard-delete branch passes no target at all. Anonymize keeps the row,
 		// so it keeps its target.
-		deleted := map[string]interface{}{"userId": userID}
-		if u, uerr := s.store.GetUserByID(userID); uerr == nil && u != nil {
-			deleted["username"] = u.Username
-			deleted["email"] = u.Email
-		}
+		deleted := map[string]interface{}{"userId": userID, "username": u.Username, "email": u.Email}
 
 		switch p.Mode {
 		case "hard_delete":
@@ -298,7 +305,7 @@ func (s *AutoDeleteService) processExecutions(ctx context.Context, p policySnaps
 			if s.attachmentsOf != nil {
 				attachments = s.attachmentsOf(userID)
 			}
-			if err := s.store.DeleteUser(userID); err != nil {
+			if err := s.store.DeleteUserIfDue(userID); err != nil {
 				log.Printf("auto-delete: hard-delete userID=%s: %v", userID, err)
 				continue
 			}

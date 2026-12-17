@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	nodegrpc "dylaris-core/grpc"
 	"dylaris-core/models"
 	"dylaris-core/store"
 )
@@ -22,6 +24,27 @@ type retentionFakeStore struct {
 	def         *models.BackupStorage
 	defErr      error
 	deletedRuns []int
+	// billingAfter, when set, is the tenant's row once that many runs are
+	// gone: a payment landing in the middle of the pass.
+	billingAfter map[int]*store.UserBilling
+	// askedNode records the node-local deletes that got as far as asking
+	// which node holds the archive.
+	askedNode []string
+}
+
+func (f *retentionFakeStore) GetServerByUUID(uuid string) (*models.Server, error) {
+	f.askedNode = append(f.askedNode, uuid)
+	return nil, errors.New("not in this fake")
+}
+
+// GetUserBilling answers a tenant whose retention has expired, unless
+// billingAfter says the row changed by now.
+func (f *retentionFakeStore) GetUserBilling(id string) (*store.UserBilling, error) {
+	if b, ok := f.billingAfter[len(f.deletedRuns)]; ok {
+		return b, nil
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	return &store.UserBilling{UserID: id, Status: "suspended", SuspendedAt: &old, R2Retention: "1d"}, nil
 }
 
 func (f *retentionFakeStore) ListBackupRunsByOwner(string) ([]store.BackupRunRef, error) {
@@ -198,5 +221,61 @@ func TestDeleteTenantBackupsSparesTheTenantsOwnStorage(t *testing.T) {
 	}
 	if len(fs.deletedRuns) != 0 {
 		t.Errorf("dropped run rows %v for archives that are still there", fs.deletedRuns)
+	}
+}
+
+// Each archive is deleted only while the tenant is still due: a tenant who
+// pays in the middle of a long pass keeps the archives not yet reached.
+func TestDeleteTenantBackupsStopsWhenTheTenantPaysMidway(t *testing.T) {
+	dir := t.TempDir()
+	first := writeArchive(t, dir, "run-1.tar.gz")
+	second := writeArchive(t, dir, "run-2.tar.gz")
+	fs := &retentionFakeStore{
+		runs: []store.BackupRunRef{
+			{RunID: 1, StorageKey: "run-1.tar.gz"},
+			{RunID: 2, StorageKey: "run-2.tar.gz"},
+		},
+		def:          localStorageAt(t, dir),
+		billingAfter: map[int]*store.UserBilling{1: {UserID: "u1", Status: "active"}},
+	}
+	(&BillingLifecycleService{store: fs}).deleteTenantBackups(context.Background(), "u1")
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Error("the first archive should be gone")
+	}
+	if _, err := os.Stat(second); err != nil {
+		t.Errorf("the paying tenant's second archive was deleted: %v", err)
+	}
+	if len(fs.deletedRuns) != 1 || fs.deletedRuns[0] != 1 {
+		t.Errorf("deletedRuns = %v, want [1]", fs.deletedRuns)
+	}
+}
+
+// A node-local archive of a server on the customer's own node lies on their
+// disk: retention never asks that node to delete it, while one on a platform
+// node is still removed.
+func TestDeleteTenantBackupsLeavesNodeLocalArchivesOnTheirOwnMachine(t *testing.T) {
+	id := 3
+	nodeLocal := &models.BackupStorage{ID: id, Name: "node-local", Provider: "node-local"}
+	for _, c := range []struct {
+		name      string
+		owned     bool
+		wantAsked bool
+	}{
+		{"customer's own node", true, false},
+		{"platform node", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &retentionFakeStore{
+				runs: []store.BackupRunRef{{RunID: 1, StorageKey: "srv-1/run-1.tar.gz", StorageID: &id, OnOwnedNode: c.owned}},
+				byID: map[int]*models.BackupStorage{id: nodeLocal},
+			}
+			(&BillingLifecycleService{store: fs, registry: nodegrpc.NewRegistry()}).deleteTenantBackups(context.Background(), "u1")
+			if got := len(fs.askedNode) > 0; got != c.wantAsked {
+				t.Errorf("asked the node to delete = %v, want %v", got, c.wantAsked)
+			}
+			if len(fs.deletedRuns) != 0 {
+				t.Errorf("deletedRuns = %v, want none", fs.deletedRuns)
+			}
+		})
 	}
 }

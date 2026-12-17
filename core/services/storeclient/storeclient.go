@@ -141,10 +141,13 @@ func (s Client) ProbeBillingConsentRoute(ctx context.Context, probeUUID string) 
 	return nil
 }
 
-func (s Client) SetBillingConsent(ctx context.Context, uuid string, traffic, backup *bool) (int, string, error) {
+func (s Client) SetBillingConsent(ctx context.Context, uuid string, traffic, data, backup *bool) (int, string, error) {
 	payload := map[string]interface{}{"uuid": uuid}
 	if traffic != nil {
 		payload["traffic"] = *traffic
+	}
+	if data != nil {
+		payload["data"] = *data
 	}
 	if backup != nil {
 		payload["backup"] = *backup

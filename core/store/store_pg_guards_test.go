@@ -79,8 +79,8 @@ func TestAnonymizeUserRemovesSFTPKeysAndPendingEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mock.ExpectExec(`(?s)DELETE FROM user_ssh_keys WHERE user_id = \$2.*pending_email = NULL`).
-		WithArgs("<deleted_user_u1>", "u1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`(?s)pending_email = NULL.*DELETE FROM user_ssh_keys WHERE user_id IN \(SELECT id FROM target\)`).
+		WithArgs("<deleted_user_u1>", "u1").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 	if err := NewPostgresStore(db).AnonymizeUser("u1"); err != nil {
 		t.Fatal(err)
 	}
@@ -220,5 +220,60 @@ func TestUpdateBackupRunStatusProgressNeedsARunningRow(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// The deletion sweep works from a list read earlier. Anonymize and the hard
+// delete only touch an account that is still due and not an admin, keys and
+// SSH keys included; one that signed in or was promoted meanwhile answers
+// ErrUserNotDue and is left as it is.
+func TestDeletionWritesOnlyTouchAnAccountStillDue(t *testing.T) {
+	const due = `deletion_status = 'pending_deletion'\s+AND deletion_scheduled_at <= NOW\(\)\s+AND is_admin = FALSE`
+	for _, c := range []struct {
+		name    string
+		matched int64
+		want    error
+	}{
+		{"still due", 1, nil},
+		{"no longer due", 0, ErrUserNotDue},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := NewPostgresStore(db)
+			mock.ExpectQuery(`(?s)UPDATE users\s+SET username.*WHERE id = \$2 AND `+due+`.*RETURNING id.*UPDATE api_keys .* user_id IN \(SELECT id FROM target\)`).
+				WithArgs("<deleted_user_u1>", "u1").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(c.matched))
+			if err := s.AnonymizeUser("u1"); !errors.Is(err, c.want) {
+				t.Errorf("AnonymizeUser = %v, want %v", err, c.want)
+			}
+			mock.ExpectExec(`(?s)DELETE FROM users WHERE id = \$1 AND ` + due).
+				WithArgs("u1").WillReturnResult(sqlmock.NewResult(0, c.matched))
+			if err := s.DeleteUserIfDue("u1"); !errors.Is(err, c.want) {
+				t.Errorf("DeleteUserIfDue = %v, want %v", err, c.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// An administrator is never on the due list, whatever their deletion status.
+func TestListUsersDueForDeletionSkipsAdmins(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(`(?s)FROM users.*deletion_status = 'pending_deletion'.*AND is_admin = FALSE`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if _, err := NewPostgresStore(db).ListUsersDueForDeletion(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

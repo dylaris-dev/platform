@@ -244,7 +244,13 @@ func (a *TrafficAggregator) runOnce(ctx context.Context) {
 		return
 	}
 	if !a.flags.IsTenancyEnabled(ctx) {
-		return // no tenants to bill
+		// No tenants to bill. What moves meanwhile is not charged later either,
+		// so the markers follow the counters - but only while the flags are
+		// known to be off: a settings table that cannot be read leaves the bytes due.
+		if !a.flags.RouteOnlyOwnershipInForce(ctx) {
+			a.seedAll(ctx)
+		}
+		return
 	}
 	owners, err := a.subjectOwners()
 	if err != nil {
@@ -441,6 +447,9 @@ func (a *TrafficAggregator) subjectOwners() (map[string]string, error) {
 // write succeeds).
 func (a *TrafficAggregator) collect(ctx context.Context, prefix string, owners map[string]string, perTenant map[string]*trafficAcc, tenantSeen map[string][]seenUpdate, kind string) {
 	isEdge := kind == store.TrafficKindEdge
+	// SCAN may return a key more than once in one pass; the markers only move
+	// after the DB write, so a repeat would bill its delta twice.
+	handled := map[string]struct{}{}
 	var cursor uint64
 	for {
 		keys, next, err := a.redis.Scan(ctx, cursor, prefix+"*", trafficScanCount).Result()
@@ -449,6 +458,10 @@ func (a *TrafficAggregator) collect(ctx context.Context, prefix string, owners m
 			return
 		}
 		for _, key := range keys {
+			if _, dup := handled[key]; dup {
+				continue
+			}
+			handled[key] = struct{}{}
 			subject := strings.TrimPrefix(key, prefix)
 			tenant, ok := owners[subject]
 			if !ok {
@@ -509,6 +522,65 @@ func (a *TrafficAggregator) collect(ctx context.Context, prefix string, owners m
 			break
 		}
 	}
+}
+
+// seedAll seeds every subject a tenant would be billed for.
+func (a *TrafficAggregator) seedAll(ctx context.Context) {
+	owners, err := a.subjectOwners()
+	if err != nil {
+		logErrf("traffic-aggregator", "tenant lookup: %v", err)
+		return
+	}
+	for subject := range owners {
+		if err := SeedTrafficMarkers(ctx, a.store, a.redis, subject); err != nil {
+			logErrf("traffic-aggregator", "seeding %s: %v", subject, err)
+		}
+	}
+}
+
+// SeedTrafficMarkers records everything a server's counters hold so far as
+// already billed: the total, region, init and voice/Bedrock subset markers of
+// both kinds, as collect would after a tick. Called before a server on a
+// platform node moves onto a node a tenant owns: its counters carry the
+// platform-era bytes nobody billed, and with no marker the first tick after the
+// move billed the counter's whole life.
+func SeedTrafficMarkers(ctx context.Context, st store.Store, rdb *redis.Client, subject string) error {
+	var seeds []store.TrafficSeen
+	for _, c := range []struct{ prefix, kind string }{
+		{trafficEdgePrefix, store.TrafficKindEdge},
+		{trafficRelayPrefix, store.TrafficKindRelay},
+	} {
+		fields, err := rdb.HGetAll(ctx, c.prefix+subject).Result()
+		if err != nil {
+			return fmt.Errorf("read %s counter: %w", c.kind, err)
+		}
+		seenKey := trafficSeenPrefix + c.kind + ":" + subject
+		seeds = append(seeds,
+			store.TrafficSeen{Key: seenKey, Val: sumByteFields(fields)},
+			store.TrafficSeen{Key: trafficRegionInitPrefix + c.kind + ":" + subject, Val: 1})
+		for region, v := range regionBytes(fields) {
+			seeds = append(seeds, store.TrafficSeen{Key: seenKey + trafficRegionSeenSep + region, Val: v})
+		}
+		if c.kind != store.TrafficKindEdge {
+			continue
+		}
+		for seenKind, totals := range map[string]map[string]int64{
+			trafficVoiceSeenKind:   voiceRegionBytes(fields),
+			trafficBedrockSeenKind: bedrockRegionBytes(fields),
+		} {
+			for region, v := range totals {
+				seeds = append(seeds, store.TrafficSeen{Key: trafficSeenPrefix + seenKind + ":" + subject + trafficRegionSeenSep + region, Val: v})
+			}
+		}
+	}
+	for _, m := range seeds {
+		if err := st.SetTrafficSeen(m.Key, m.Val); err != nil {
+			return fmt.Errorf("seed %s: %w", m.Key, err)
+		}
+		// The mirror an older Core reads; the table is the truth for this one.
+		rdb.Set(ctx, m.Key, m.Val, trafficSeenTTL)
+	}
+	return nil
 }
 
 // regionBytes splits a counter hash into per-region totals.

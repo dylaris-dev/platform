@@ -1279,7 +1279,7 @@ func (h *BackupHandler) startBackupRun(ctx context.Context, job *models.BackupJo
 	// to meet the customer's ceiling, or the ceiling means nothing. Skipped
 	// where `storage` is one the tenant connected themselves; see
 	// BackupAllowanceExceeded.
-	if exceeded, used, quota := services.BackupAllowanceExceeded(h.d.Store, srv.OwnerID, h.d.StoreEnabled, storage); exceeded {
+	if exceeded, used, quota := services.BackupAllowanceExceeded(h.d.Store, srv.OwnerID, srv.NodeID, h.d.StoreEnabled, storage); exceeded {
 		return 0, backupQuotaRefusal(used, quota, "", "raise the limit in Settings, Backups")
 	}
 	// Per-server node-local cap. Separate budget from the allowance above: that

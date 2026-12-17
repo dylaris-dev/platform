@@ -3,6 +3,7 @@ package billing
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"dylaris-core/store"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -83,7 +85,7 @@ func (f *storeLinkFakeStore) GetUserByID(id string) (*models.User, error) {
 	}
 	u, ok := f.users[id]
 	if !ok {
-		return nil, errors.New("user not found")
+		return nil, sql.ErrNoRows // what the real store answers
 	}
 	return u, nil
 }
@@ -399,6 +401,47 @@ func TestProvision_UserNotFound(t *testing.T) {
 	h.Provision(rec, storeLinkPost("/api/store/provision", map[string]interface{}{"uuid": "ghost", "action": "activate"}, storeLinkTestKey))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Only a user that is really gone answers 404 / exists:false: the store reads
+// that as final and drops the push. A DB fault must read as retryable.
+func TestStoreUserLookupFaultIsNotUserGone(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantExists interface{} // VerifyUser's answer when it is 200
+	}{
+		{"missing", nil, http.StatusNotFound, false},
+		{"invalid uuid", &pq.Error{Code: "22P02"}, http.StatusNotFound, false},
+		{"db down", errors.New("connection refused"), http.StatusServiceUnavailable, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &storeLinkFakeStore{getUserByIDErr: c.err}
+			h := newStoreLinkHandler(fs, newStoreLinkRedis(t), true)
+			rec := httptest.NewRecorder()
+			h.Provision(rec, storeLinkPost("/api/store/provision", map[string]interface{}{"uuid": "ghost", "action": "suspend"}, storeLinkTestKey))
+			if rec.Code != c.wantStatus {
+				t.Errorf("Provision status = %d, want %d: %s", rec.Code, c.wantStatus, rec.Body)
+			}
+
+			req := httptest.NewRequest("GET", "/api/store/verify-user?uuid=ghost", nil)
+			req.Header.Set("X-Store-Key", storeLinkTestKey)
+			rec = httptest.NewRecorder()
+			h.VerifyUser(rec, req)
+			if c.wantExists == nil {
+				if rec.Code != http.StatusServiceUnavailable {
+					t.Errorf("VerifyUser status = %d, want 503: %s", rec.Code, rec.Body)
+				}
+				return
+			}
+			var got map[string]interface{}
+			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			if rec.Code != http.StatusOK || got["exists"] != c.wantExists {
+				t.Errorf("VerifyUser = %d %v, want 200 exists=%v", rec.Code, got, c.wantExists)
+			}
+		})
 	}
 }
 

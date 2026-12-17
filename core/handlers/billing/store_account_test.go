@@ -1,7 +1,12 @@
 package billing
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -85,4 +90,44 @@ func cutFunction(src, header string) (string, bool) {
 		body = body[:j]
 	}
 	return body, true
+}
+
+// Each panel switch reaches the store as its own field; the data switch
+// used to be dropped and answered "Nothing to change".
+func TestSetBillingConsentPassesEverySwitchToTheStore(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		want       map[string]interface{} // nil = the store must not be called
+	}{
+		{"data only", `{"data":true}`, map[string]interface{}{"uuid": "u-1", "data": true}},
+		{"data off", `{"data":false}`, map[string]interface{}{"uuid": "u-1", "data": false}},
+		{"traffic and backup", `{"traffic":true,"backup":false}`, map[string]interface{}{"uuid": "u-1", "traffic": true, "backup": false}},
+		{"nothing", `{}`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got map[string]interface{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&got)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			h := NewStoreHandler(Deps{StoreEnabled: true, StoreURL: srv.URL, StoreSharedKey: "k"})
+			req := httptest.NewRequest(http.MethodPost, "/api/store/billing-consent", strings.NewReader(c.body))
+			req = req.WithContext(context.WithValue(req.Context(), "userID", "u-1"))
+			rec := httptest.NewRecorder()
+			h.SetBillingConsent(rec, req)
+			if c.want == nil {
+				if rec.Code != http.StatusBadRequest || got != nil {
+					t.Fatalf("status %d, store got %v; want 400 and no store call", rec.Code, got)
+				}
+				return
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("store got %v, want %v", got, c.want)
+			}
+		})
+	}
 }

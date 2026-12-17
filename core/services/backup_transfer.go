@@ -176,15 +176,16 @@ func (t *BackupTransfer) runUploadFor(ctx context.Context, node nodegrpc.Node, r
 	if err != nil {
 		return nil, err
 	}
-	return &runUpload{run: run, owner: srv.OwnerID, bs: bs, prov: prov}, nil
+	return &runUpload{run: run, owner: srv.OwnerID, nodeID: srv.NodeID, bs: bs, prov: prov}, nil
 }
 
 // runUpload is a run a node may upload, with what its upload is checked against.
 type runUpload struct {
-	run   *models.BackupRun
-	owner string                // the server's owner, whose allowance applies
-	bs    *models.BackupStorage // where the archive goes
-	prov  backupstorage.Storage
+	run    *models.BackupRun
+	owner  string                // the server's owner, whose allowance applies
+	nodeID int                   // the node the server sits on
+	bs     *models.BackupStorage // where the archive goes
+	prov   backupstorage.Storage
 }
 
 func (t *BackupTransfer) openRunStorage(ctx context.Context, run *models.BackupRun, job *models.BackupJob) (*models.BackupStorage, backupstorage.Storage, error) {
@@ -206,7 +207,7 @@ func (t *BackupTransfer) openRunStorage(ctx context.Context, run *models.BackupR
 // BackupBytesByOwner), so a retried completion takes this run's recorded size
 // back out instead of counting it twice.
 func (t *BackupTransfer) exceedsAllowance(u *runUpload, bytes int64) bool {
-	exceeded, used, quota := BackupAllowanceExceeded(t.store, u.owner, t.storeEnabled, u.bs)
+	exceeded, used, quota := BackupAllowanceExceeded(t.store, u.owner, u.nodeID, t.storeEnabled, u.bs)
 	if !exceeded && quota == 0 {
 		return false // nothing caps this storage
 	}

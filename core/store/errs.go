@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 
 	"github.com/lib/pq"
@@ -41,4 +42,13 @@ func isUniqueViolation(err error) bool {
 func isUniqueViolationOf(err error, constraint string) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == constraint
+}
+
+// IsNoSuchRow reports whether a single-row lookup failed because the row is
+// not there: no row, or an id Postgres cannot parse (SQLSTATE 22P02, a
+// malformed UUID), which cannot name a row either. Any other error is a fault
+// and must not be answered as "does not exist".
+func IsNoSuchRow(err error) bool {
+	var pqErr *pq.Error
+	return errors.Is(err, sql.ErrNoRows) || (errors.As(err, &pqErr) && pqErr.Code == "22P02")
 }

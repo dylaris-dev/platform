@@ -86,7 +86,7 @@ func (h *StoreHandler) AccountSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 // SetBillingConsent POST /api/store/billing-consent - session-authed.
-// Body {traffic, backup}; an omitted field is left alone.
+// Body {traffic, data, backup}; an omitted field is left alone.
 //
 // There is deliberately no uuid in that body. The one this acts on is the one
 // the session authenticated, which is the whole reason this endpoint can exist
@@ -104,18 +104,19 @@ func (h *StoreHandler) SetBillingConsent(w http.ResponseWriter, r *http.Request)
 	}
 	var req struct {
 		Traffic *bool `json:"traffic"`
+		Data    *bool `json:"data"`
 		Backup  *bool `json:"backup"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil {
 		httpx.SendJSONError(w, "Invalid input", http.StatusBadRequest)
 		return
 	}
-	if req.Traffic == nil && req.Backup == nil {
+	if req.Traffic == nil && req.Data == nil && req.Backup == nil {
 		httpx.SendJSONError(w, "Nothing to change", http.StatusBadRequest)
 		return
 	}
 
-	status, message, err := storeclient.Client{URL: h.d.StoreURL, SharedKey: h.d.StoreSharedKey}.SetBillingConsent(r.Context(), userID, req.Traffic, req.Backup)
+	status, message, err := storeclient.Client{URL: h.d.StoreURL, SharedKey: h.d.StoreSharedKey}.SetBillingConsent(r.Context(), userID, req.Traffic, req.Data, req.Backup)
 	if err != nil {
 		log.Printf("store: billing consent for %s: %v", userID, err)
 		httpx.SendJSONError(w, "The store could not be reached, so nothing was changed.", http.StatusBadGateway)

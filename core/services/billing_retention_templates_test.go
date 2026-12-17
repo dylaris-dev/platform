@@ -18,10 +18,28 @@ type templateRetentionStore struct {
 	rows      map[int]*models.Template
 	idsErr    error
 	deleted   []int
+	// paidAfter, when set, makes the tenant active once that many are deleted.
+	paidAfter int
 }
 
 func (f *templateRetentionStore) ListUserBillingByStatus(string) ([]store.UserBilling, error) {
 	return f.suspended, nil
+}
+
+// GetUserBilling answers the listed row, or one whose retention has expired
+// when a test calls deleteTenantTemplates directly.
+func (f *templateRetentionStore) GetUserBilling(id string) (*store.UserBilling, error) {
+	if f.paidAfter > 0 && len(f.deleted) >= f.paidAfter {
+		return &store.UserBilling{UserID: id, Status: "active"}, nil
+	}
+	for i := range f.suspended {
+		if f.suspended[i].UserID == id {
+			b := f.suspended[i]
+			return &b, nil
+		}
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	return &store.UserBilling{UserID: id, Status: "suspended", SuspendedAt: &old, R2Retention: "1d"}, nil
 }
 func (f *templateRetentionStore) ListBackupRunsByOwner(string) ([]store.BackupRunRef, error) {
 	return nil, nil
@@ -131,5 +149,23 @@ func TestCleanupExpiredR2DeletesTemplatesOnTheSameClock(t *testing.T) {
 				t.Errorf("template deleted = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A tenant who pays in the middle of the pass keeps the templates not yet reached.
+func TestDeleteTenantTemplatesStopsWhenTheTenantPaysMidway(t *testing.T) {
+	fs := &templateRetentionStore{
+		ids: map[string][]int{"u1": {1, 2}},
+		rows: map[int]*models.Template{
+			1: {ID: 1, OwnerID: "u1", Visibility: "personal"},
+			2: {ID: 2, OwnerID: "u1", Visibility: "personal"},
+		},
+		paidAfter: 1,
+	}
+	svc := &BillingLifecycleService{store: fs}
+	svc.SetTemplateRetention(func(context.Context, *models.Template) error { return nil })
+	svc.deleteTenantTemplates(context.Background(), "u1")
+	if !equalInts(fs.deleted, []int{1}) {
+		t.Errorf("rows deleted %v, want [1]", fs.deleted)
 	}
 }

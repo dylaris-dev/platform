@@ -223,11 +223,11 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 		raw, herr := s.store.GetSetting(HosterDomainsSettingKey)
 		bases := HosterBaseDomains(raw)
 		routes := GetRoutesFromRedis(ctx, s.redis)
-		for _, rt := range routes {
-			if rt.OwnerID == userID && DomainIsOurs(rt.Domain, bases) {
-				u.routes++
-			}
+		ours, custom, err := ownerRouteCounts(s.store, routes, userID, bases)
+		if err != nil {
+			return u, err
 		}
+		u.routes = ours
 		// Routes on their OWN domains, against the cap the create paths enforce,
 		// ONLY for a tenant whose managed plan ended (the store removed its
 		// unlimited row, so the cheaper plan's cap answers). Nobody else is
@@ -255,9 +255,7 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 				return u, err
 			}
 			if u.customLimit != nil {
-				if u.custom, err = ownDomainRoutes(s.store, routes, userID, bases); err != nil {
-					return u, err
-				}
+				u.custom = custom
 			}
 		}
 	}
@@ -265,31 +263,36 @@ func (s *BillingLifecycleService) tenantUsageFor(ctx context.Context, userID str
 	return u, nil
 }
 
-// ownDomainRoutes counts a tenant's routes on their own domains exactly as the
-// create paths do (handlers/gateway ownerRouteStats): their durable route-only
-// rows, plus the managed routes they hold through their servers. Route-only
-// entries are CoreOwned in Redis, so nothing is counted twice.
-func ownDomainRoutes(st store.Store, routes []GatewayRoute, userID string, bases []string) (int64, error) {
+// ownerRouteCounts counts a tenant's routes on our domains and on their own
+// exactly as the create paths do (handlers/gateway ownerRouteStats): their
+// durable route-only rows, plus the managed routes they hold through their
+// servers, which the hub publishes with no owner_id. Route-only entries are
+// CoreOwned in Redis, so nothing is counted twice.
+func ownerRouteCounts(st store.Store, routes []GatewayRoute, userID string, bases []string) (ours, custom int64, err error) {
 	owned, err := OwnedServerUUIDs(st, userID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	mine, err := st.ListCoreLinkRoutesByOwner(userID)
 	if err != nil {
-		return 0, fmt.Errorf("list route-only routes of %s: %w", userID, err)
+		return 0, 0, fmt.Errorf("list route-only routes of %s: %w", userID, err)
 	}
-	var n int64
-	for _, rt := range mine {
-		if !DomainIsOurs(rt.Domain, bases) {
-			n++
+	count := func(domain string) {
+		if DomainIsOurs(domain, bases) {
+			ours++
+		} else {
+			custom++
 		}
+	}
+	for _, rt := range mine {
+		count(rt.Domain)
 	}
 	for _, rt := range routes {
-		if !rt.CoreOwned && RouteHeldBy(rt, userID, owned) && !DomainIsOurs(rt.Domain, bases) {
-			n++
+		if !rt.CoreOwned && RouteHeldBy(rt, userID, owned) {
+			count(rt.Domain)
 		}
 	}
-	return n, nil
+	return ours, custom, nil
 }
 
 // enforceEntitlementLimits is the over-limit half of the lifecycle: a tenant who
@@ -359,6 +362,9 @@ func (s *BillingLifecycleService) enforceEntitlementLimits(ctx context.Context) 
 			continue
 		}
 
+		if !s.cutOffNow(b.UserID) {
+			continue
+		}
 		log.Printf("billing over-limit: cutoff for %s, still holding %s after the grace window",
 			b.UserID, u.describe())
 		// The same three steps the payment cutoff takes, in the same order.

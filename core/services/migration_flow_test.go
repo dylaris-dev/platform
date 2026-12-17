@@ -39,6 +39,10 @@ type flowStore struct {
 	mode string
 	// usedPorts is the host ports Core knows as taken, per node.
 	usedPorts map[int][]int
+	// seeded is the traffic markers written, seededOnNode the server's node then.
+	seeded       map[string]int64
+	seededOnNode int
+	seenErr      error
 }
 
 func (f *flowStore) GetServerByID(int) (*models.Server, error) {
@@ -85,6 +89,22 @@ func (f *flowStore) UpdateServerNode(_ int, node int) error {
 	return nil
 }
 func (f *flowStore) GetNodeSecretEnc(int) (string, error) { return f.enc, nil }
+
+// SetTrafficSeen records the marker seeds a move onto an owned node writes,
+// with the node the server sat on at that moment.
+func (f *flowStore) SetTrafficSeen(key string, val int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.seenErr != nil {
+		return f.seenErr
+	}
+	if f.seeded == nil {
+		f.seeded = map[string]int64{}
+	}
+	f.seeded[key] = val
+	f.seededOnNode = f.srv.NodeID
+	return nil
+}
 func (f *flowStore) GetUsedHostPortsOnNode(id int) ([]int, error) {
 	return f.usedPorts[id], nil
 }
@@ -610,6 +630,44 @@ func TestAMoveRehomesTheExtraPortsBeforeTheTargetBuilds(t *testing.T) {
 			}
 			if reconfiguredFirst {
 				t.Fatal("the target was reconfigured before the ports moved to it")
+			}
+		})
+	}
+}
+
+// A platform-hosted server moving onto its owner's machine has its traffic
+// markers seeded before the cutover, so the first billing tick after it does
+// not charge the platform-era counter. A seed that cannot be written stops
+// the move before the cutover. A move between platform nodes seeds nothing.
+func TestAMoveOntoAnOwnedNodeSeedsTheTrafficMarkersFirst(t *testing.T) {
+	owner := "tenant-a"
+	for _, c := range []struct {
+		name        string
+		targetOwner *string
+		seenErr     error
+		wantSeeded  bool
+		wantCutover bool
+	}{
+		{"platform to platform", nil, nil, false, true},
+		{"platform to owned", &owner, nil, true, true},
+		{"seed fails", &owner, errors.New("db down"), false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o, fs, _, rdb := newFlow(t, "stopped")
+			fs.nodes[2].OwnerID = c.targetOwner
+			fs.seenErr = c.seenErr
+			rdb.HSet(context.Background(), "dylaris:traffic:edge:srv-flow", "rx:eu", 5000)
+			o.Migrate(context.Background(), MigrationRequest{ServerID: 5, TargetNodeID: 2, SourceNodeID: 1, Reason: "manual"})
+			fs.mu.Lock()
+			defer fs.mu.Unlock()
+			if got := fs.seeded["dylaris:traffic:agg:seen:edge:srv-flow"] == 5000; got != c.wantSeeded {
+				t.Errorf("edge marker seeded = %v (%v), want %v", got, fs.seeded, c.wantSeeded)
+			}
+			if c.wantSeeded && fs.seededOnNode != 1 {
+				t.Errorf("seeded after the cutover (server on node %d)", fs.seededOnNode)
+			}
+			if got := len(fs.cutovers) > 0; got != c.wantCutover {
+				t.Errorf("cutover = %v (%v), want %v", got, fs.cutovers, c.wantCutover)
 			}
 		})
 	}

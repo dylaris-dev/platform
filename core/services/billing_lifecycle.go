@@ -162,6 +162,7 @@ func settingInt(st settingReader, key string, fallback int64) int64 {
 type backupQuotaStore interface {
 	backupAllowanceStore
 	BackupBytesByOwner(ownerID string) (int64, error)
+	GetNodeByID(id int) (*models.Node, error)
 }
 
 // BackupAllowanceExceeded reports whether a server owner may store one more
@@ -182,9 +183,18 @@ type backupQuotaStore interface {
 // - a customer with their own bucket, once at our ceiling, could never back up
 // again although they were no longer using our storage. Folding it in here
 // leaves no version of this question a caller can ask without it.
-func BackupAllowanceExceeded(st backupQuotaStore, ownerID string, storeEnabled bool, dest *models.BackupStorage) (exceeded bool, usedBytes, quotaBytes int64) {
+//
+// nodeID is the node the server sits on: a node-local archive on a node a
+// tenant owns lies on their own disk and is not measured either.
+func BackupAllowanceExceeded(st backupQuotaStore, ownerID string, nodeID int, storeEnabled bool, dest *models.BackupStorage) (exceeded bool, usedBytes, quotaBytes int64) {
 	if dest != nil && dest.OwnerID != nil {
 		return false, 0, 0
+	}
+	if dest != nil && dest.Provider == "node-local" {
+		// Open on a failed read, as for the usage below.
+		if n, err := st.GetNodeByID(nodeID); err != nil || (n != nil && n.OwnerID != nil) {
+			return false, 0, 0
+		}
 	}
 	quota := BackupAllowanceGB(st, ownerID, storeEnabled)
 	if quota == nil {
@@ -374,6 +384,9 @@ func (s *BillingLifecycleService) enforceSuspensions(ctx context.Context) {
 		} else if b.SuspendedAt != nil {
 			cutoff = *b.SuspendedAt
 		}
+		if !s.cutOffNow(b.UserID) {
+			continue
+		}
 		// One line per enforced tenant per pass. Suspended tenants are few, so the
 		// hourly repeat is acceptable; no state is added just to silence it.
 		log.Printf("billing lifecycle: enforcing suspension cutoff for %s (cutoff=%s, held=%v)",
@@ -382,6 +395,15 @@ func (s *BillingLifecycleService) enforceSuspensions(ctx context.Context) {
 		s.suspendTenantLinks(ctx, b.UserID)
 		s.dropWarpPeersOnceStopped(ctx, b.UserID, cutoff, now)
 	}
+}
+
+// cutOffNow re-reads the tenant's billing before a sweep acts on it. The
+// sweep's list can be minutes old, and a payment landing meanwhile (possibly
+// on another replica) must not still stop a paying customer's servers. An
+// unreadable row acts on nothing; the next pass retries.
+func (s *BillingLifecycleService) cutOffNow(userID string) bool {
+	b, err := s.store.GetUserBilling(userID)
+	return err == nil && store.OwnerCutOff(b, s.suspendGrace, OverLimitGrace, time.Now())
 }
 
 // maxStopDrain bounds how long past a cutoff a tenant's overlay tunnel is kept
@@ -578,24 +600,37 @@ func (s *BillingLifecycleService) cleanupExpiredR2(ctx context.Context) {
 		return
 	}
 	now := time.Now()
-	for _, b := range suspended {
-		// Nothing is deleted while an operator's hold lasts. The hold writes
-		// "suspended" and its own suspended_at over whatever the payments say,
-		// and a status change underneath it leaves that date alone, so the
-		// clock would run from the hold: a paying customer held for a week of
-		// investigation lost every backup while the panel and the hold email
-		// promised they are kept.
-		if b.SuspendedAt == nil || b.AdminHold {
+	for i := range suspended {
+		if !s.retentionExpired(&suspended[i], now) || !s.retentionDueNow(suspended[i].UserID) {
 			continue
 		}
-		spec := s.effectiveSpec(b.R2Retention, BillingR2RetentionKey, DefaultR2Retention)
-		deadline, ok := AddRetention(*b.SuspendedAt, spec)
-		if !ok || now.Before(deadline) {
-			continue
-		}
-		s.deleteTenantBackups(ctx, b.UserID)
-		s.deleteTenantTemplates(ctx, b.UserID)
+		s.deleteTenantBackups(ctx, suspended[i].UserID)
+		s.deleteTenantTemplates(ctx, suspended[i].UserID)
 	}
+}
+
+// retentionExpired reports whether b's retention window has run out.
+func (s *BillingLifecycleService) retentionExpired(b *store.UserBilling, now time.Time) bool {
+	// Nothing is deleted while an operator's hold lasts. The hold writes
+	// "suspended" and its own suspended_at over whatever the payments say,
+	// and a status change underneath it leaves that date alone, so the
+	// clock would run from the hold: a paying customer held for a week of
+	// investigation lost every backup while the panel and the hold email
+	// promised they are kept.
+	if b == nil || b.Status != "suspended" || b.SuspendedAt == nil || b.AdminHold {
+		return false
+	}
+	spec := s.effectiveSpec(b.R2Retention, BillingR2RetentionKey, DefaultR2Retention)
+	deadline, ok := AddRetention(*b.SuspendedAt, spec)
+	return ok && !now.Before(deadline)
+}
+
+// retentionDueNow re-reads the tenant before each deletion: a pass over many
+// archives takes minutes, and a tenant who pays meanwhile keeps what is left.
+// An unreadable row deletes nothing.
+func (s *BillingLifecycleService) retentionDueNow(userID string) bool {
+	b, err := s.store.GetUserBilling(userID)
+	return err == nil && s.retentionExpired(b, time.Now())
 }
 
 // deleteTenantTemplates removes the PERSONAL templates a tenant keeps on OUR storage,
@@ -621,6 +656,9 @@ func (s *BillingLifecycleService) deleteTenantTemplates(ctx context.Context, use
 		// data; their creator's billing state never removes them.
 		if t == nil || t.BackupStorageID != nil || t.Visibility != "personal" {
 			continue
+		}
+		if !s.retentionDueNow(userID) {
+			return
 		}
 		if err := s.templateFiles(ctx, t); err != nil {
 			logErrf("billing-lifecycle", "template %d: delete files: %v - keeping the row so the next pass retries", id, err)
@@ -678,11 +716,19 @@ func (s *BillingLifecycleService) deleteTenantBackups(ctx context.Context, userI
 		if storage.OwnerID != nil {
 			continue
 		}
+		// Node-local on the customer's own machine is their disk, which the
+		// suspension mail promises is never touched; it is not billed either.
+		if storage.Provider == "node-local" && ref.OnOwnedNode {
+			continue
+		}
 		provider, err := backupstorage.Open(ctx, storage, deps)
 		if err != nil {
 			logErrf("billing-lifecycle", "run %d (%s): cannot open storage %q: %v — keeping the row",
 				ref.RunID, ref.StorageKey, storage.Name, err)
 			continue
+		}
+		if !s.retentionDueNow(userID) {
+			return
 		}
 		if err := provider.Delete(ctx, ref.StorageKey); err != nil {
 			log.Printf("billing lifecycle: delete backup object %s: %v — keeping the row so the next pass retries",

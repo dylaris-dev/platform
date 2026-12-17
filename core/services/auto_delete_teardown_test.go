@@ -26,6 +26,9 @@ type autoDeleteFakeStore struct {
 	revokedKits []string
 	deletedIDs  []string
 	anonIDs     []string
+	// now is the account as it is when the sweep reaches it; nil reads as
+	// still pending deletion.
+	now map[string]*models.User
 }
 
 // Asked by the teardown before it destroys anything. No servers and no nodes:
@@ -56,10 +59,13 @@ func (f *autoDeleteFakeStore) RevokeWarpAPIKeyByNodeID(nodeID string) error {
 // The sweep reads WHO it is about to remove, so the audit row it writes says
 // more than "some account".
 func (f *autoDeleteFakeStore) GetUserByID(id string) (*models.User, error) {
-	return &models.User{ID: id, Username: "inactive-" + id, Email: id + "@example.test"}, nil
+	if u, ok := f.now[id]; ok {
+		return u, nil
+	}
+	return &models.User{ID: id, Username: "inactive-" + id, Email: id + "@example.test", DeletionStatus: "pending_deletion"}, nil
 }
 
-func (f *autoDeleteFakeStore) DeleteUser(id string) error {
+func (f *autoDeleteFakeStore) DeleteUserIfDue(id string) error {
 	f.deletedIDs = append(f.deletedIDs, id)
 	return nil
 }
@@ -259,5 +265,38 @@ func TestAutoDeleteRemovesTheAttachmentFilesOfAHardDelete(t *testing.T) {
 				t.Errorf("anonymize dropped %v; the rows still point at them", dropped)
 			}
 		})
+	}
+}
+
+// The due list is read once and worked through with a slow teardown per
+// account. One that signed in (deletion cancelled) or was made an admin since
+// is re-read and left alone, teardown included.
+func TestAutoDeleteSkipsAnAccountNoLongerDue(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		now  *models.User
+		want bool
+	}{
+		{"still due", &models.User{ID: "owner-1", DeletionStatus: "pending_deletion"}, true},
+		{"signed in meanwhile", &models.User{ID: "owner-1", DeletionStatus: "active"}, false},
+		{"made admin meanwhile", &models.User{ID: "owner-1", DeletionStatus: "pending_deletion", IsAdmin: true}, false},
+	} {
+		for _, mode := range []string{"hard_delete", "anonymize"} {
+			t.Run(c.name+"/"+mode, func(t *testing.T) {
+				rdb := newQueueTestRedis(t)
+				fs := &autoDeleteFakeStore{
+					due:  []string{"owner-1"},
+					keys: []store.WarpAPIKey{{NodeID: "link-1", OwnerID: "owner-1"}},
+					now:  map[string]*models.User{"owner-1": c.now},
+				}
+				svc := NewAutoDeleteService(fs, "https://panel.example.test")
+				svc.SetLinkACL(&autoDeleteFakeGateway{store: fs, failFor: map[string]error{}}, rdb, redisacl.NewProvisioner(rdb))
+				svc.processExecutions(context.Background(), policySnapshot{Mode: mode})
+				acted := len(fs.deletedIDs)+len(fs.anonIDs) > 0
+				if acted != c.want || (len(fs.revokedKits) > 0) != c.want {
+					t.Errorf("removed=%v teardown=%v, want %v", acted, fs.revokedKits, c.want)
+				}
+			})
+		}
 	}
 }

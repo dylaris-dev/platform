@@ -813,6 +813,17 @@ func (o *MigrationOrchestrator) Migrate(ctx context.Context, req MigrationReques
 	// target's own and its port as taken there.
 	keptPort := o.keptHostPort(ctx, srv, targetNode)
 
+	// From here the server's traffic is billed to the target's owner. Its
+	// counters hold the unbilled platform era; with no marker the first tick
+	// would charge all of it, so the move does not happen without the seed.
+	if sourceNode.OwnerID == nil && targetNode.OwnerID != nil {
+		if err := SeedTrafficMarkers(ctx, o.store, o.redis, srv.UUID); err != nil {
+			log.Printf("migration %s: seeding traffic markers: %v", srv.UUID, err)
+			o.rollbackPreCutover(ctx, srv, sourceNode, targetNode, attempt, wasRunning, preStatus, writeStatus, "traffic markers could not be written")
+			return
+		}
+	}
+
 	// --- (h) CUTOVER: flip node_id + re-point route. Target now authoritative. ---
 	if err := o.store.UpdateServerNode(srv.ID, targetNode.ID); err != nil {
 		log.Printf("migration %s: UpdateServerNode failed: %v", srv.UUID, err)

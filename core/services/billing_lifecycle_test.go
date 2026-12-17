@@ -85,8 +85,21 @@ type statusCall struct {
 	suspendedAt *time.Time
 }
 
-func (f *billingFakeStore) GetUserBilling(string) (*store.UserBilling, error) {
-	return f.billing, f.billingErr
+// GetUserBilling answers f.billing when a test set it (the row as it is now),
+// otherwise the listed row of that tenant, as the real store would.
+func (f *billingFakeStore) GetUserBilling(id string) (*store.UserBilling, error) {
+	if f.billing != nil || f.billingErr != nil {
+		return f.billing, f.billingErr
+	}
+	for _, list := range [][]store.UserBilling{f.suspended, f.pastDue, f.allBilling} {
+		for i := range list {
+			if list[i].UserID == id {
+				b := list[i]
+				return &b, nil
+			}
+		}
+	}
+	return nil, nil
 }
 func (f *billingFakeStore) GetUserPlanID(string) (*int, error)    { return f.planID, f.planIDErr }
 func (f *billingFakeStore) GetPlan(int) (*store.Plan, error)      { return f.plan, f.planErr }
@@ -397,11 +410,32 @@ func TestBackupAllowanceExceeded(t *testing.T) {
 			wantUsed:     900 * GB,
 			wantQuotaGB:  1,
 		},
+		{
+			name: "node-local on the customer's own node is their disk",
+			dest: &models.BackupStorage{Provider: "node-local"},
+			store: &billingFakeStore{
+				billing:     &store.UserBilling{R2QuotaGB: ptr(1)},
+				backupBytes: 900 * GB,
+				nodes:       map[int]*models.Node{3: {ID: 3, OwnerID: strPtr("owner-1")}},
+			},
+		},
+		{
+			name: "node-local on a platform node is ours",
+			dest: &models.BackupStorage{Provider: "node-local"},
+			store: &billingFakeStore{
+				billing:     &store.UserBilling{R2QuotaGB: ptr(1)},
+				backupBytes: 900 * GB,
+				nodes:       map[int]*models.Node{3: {ID: 3}},
+			},
+			wantExceeded: true,
+			wantUsed:     900 * GB,
+			wantQuotaGB:  1,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			exceeded, used, quotaBytes := BackupAllowanceExceeded(tc.store, "owner-1", !tc.storeDisabled, tc.dest)
+			exceeded, used, quotaBytes := BackupAllowanceExceeded(tc.store, "owner-1", 3, !tc.storeDisabled, tc.dest)
 			if exceeded != tc.wantExceeded {
 				t.Errorf("exceeded = %v, want %v", exceeded, tc.wantExceeded)
 			}
@@ -615,7 +649,7 @@ func TestEnforceSuspensions_GraceBoundary(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &billingFakeStore{
-				suspended: []store.UserBilling{{UserID: "u1", SuspendedAt: tc.suspendedAt}},
+				suspended: []store.UserBilling{{UserID: "u1", Status: "suspended", SuspendedAt: tc.suspendedAt}},
 			}
 			svc := &BillingLifecycleService{store: fs, suspendGrace: grace}
 
@@ -735,7 +769,7 @@ func TestEnforceSuspensions_DropsWarpPeersPastGrace(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &billingFakeStore{
-				suspended: []store.UserBilling{{UserID: "u1", SuspendedAt: tc.suspendedAt}},
+				suspended: []store.UserBilling{{UserID: "u1", Status: "suspended", SuspendedAt: tc.suspendedAt}},
 				warpKeys:  []store.WarpAPIKey{{ID: 7}, {ID: 9}},
 			}
 			warp := &fakeWarpDisconnector{removed: 1}
@@ -758,7 +792,7 @@ func TestEnforceSuspensions_DropsWarpPeersPastGrace(t *testing.T) {
 // A deployment with no overlay has no tunnel to drop, and must not panic trying.
 func TestEnforceSuspensions_WithoutWarpWiring(t *testing.T) {
 	fs := &billingFakeStore{
-		suspended: []store.UserBilling{{UserID: "u1", SuspendedAt: timePtr(time.Now().Add(-24 * time.Hour))}},
+		suspended: []store.UserBilling{{UserID: "u1", Status: "suspended", SuspendedAt: timePtr(time.Now().Add(-24 * time.Hour))}},
 		warpKeys:  []store.WarpAPIKey{{ID: 1}},
 	}
 	svc := &BillingLifecycleService{store: fs, suspendGrace: time.Hour}
@@ -774,7 +808,7 @@ func TestEnforceSuspensions_WithoutWarpWiring(t *testing.T) {
 // the same tenant forever. It has to stay a no-op rather than log or act again.
 func TestEnforceSuspensions_WarpTeardownIsIdempotent(t *testing.T) {
 	fs := &billingFakeStore{
-		suspended: []store.UserBilling{{UserID: "u1", SuspendedAt: timePtr(time.Now().Add(-24 * time.Hour))}},
+		suspended: []store.UserBilling{{UserID: "u1", Status: "suspended", SuspendedAt: timePtr(time.Now().Add(-24 * time.Hour))}},
 		warpKeys:  []store.WarpAPIKey{{ID: 3}},
 	}
 	warp := &fakeWarpDisconnector{removed: 0} // already disconnected: nothing left to remove
@@ -933,7 +967,7 @@ func TestEnforceSuspensions_KeepsTheOverlayUntilTheStopLands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			at := tc.suspendedAt
 			fs := &billingFakeStore{
-				suspended: []store.UserBilling{{UserID: owner, SuspendedAt: &at}},
+				suspended: []store.UserBilling{{UserID: owner, Status: "suspended", SuspendedAt: &at}},
 				warpKeys:  []store.WarpAPIKey{{ID: 7}},
 				servers:   map[string][]models.Server{owner: {{ID: 1, NodeID: 3, Status: tc.status}}},
 				nodes:     map[int]*models.Node{3: {ID: 3, OwnerID: &owner}},
@@ -953,4 +987,35 @@ func TestEnforceSuspensions_KeepsTheOverlayUntilTheStopLands(t *testing.T) {
 func (f *billingFakeStore) SetUserBillingAdminHold(_ string, hold bool) error {
 	f.holds = append(f.holds, hold)
 	return nil
+}
+
+// The hourly sweeps act on the row as it is when they act, not on the list
+// read at the start of the pass: a payment landing meanwhile (Reactivate,
+// possibly on another replica) must not still stop servers or delete backups.
+func TestSuspensionSweepsRereadBeforeActing(t *testing.T) {
+	old := timePtr(time.Now().Add(-30 * 24 * time.Hour))
+	listed := store.UserBilling{UserID: "u1", Status: "suspended", SuspendedAt: old, R2Retention: "1d"}
+	for _, c := range []struct {
+		name    string
+		now     *store.UserBilling
+		nowErr  error
+		wantAct bool
+	}{
+		{"still suspended", &listed, nil, true},
+		{"paid meanwhile", &store.UserBilling{UserID: "u1", Status: "active"}, nil, false},
+		{"re-read failed", nil, errors.New("db down"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &billingFakeStore{suspended: []store.UserBilling{listed}, billing: c.now, billingErr: c.nowErr}
+			svc := &BillingLifecycleService{store: fs, suspendGrace: time.Hour}
+			svc.enforceSuspensions(context.Background())
+			if got := len(fs.listServersCalls) > 0; got != c.wantAct {
+				t.Errorf("cutoff acted = %v, want %v", got, c.wantAct)
+			}
+			svc.cleanupExpiredR2(context.Background())
+			if got := len(fs.listBackupsCalls) > 0; got != c.wantAct {
+				t.Errorf("retention acted = %v, want %v", got, c.wantAct)
+			}
+		})
+	}
 }

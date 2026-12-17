@@ -107,6 +107,9 @@ func TestIntegrationAnonymizeRevokesKeysAndKeyUseIsActivity(t *testing.T) {
 		t.Fatal("an account whose key was just used is still a candidate for auto-delete")
 	}
 
+	if err := st.MarkUserPendingDeletion(f.user.ID, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.AnonymizeUser(f.user.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -397,17 +397,29 @@ func (s *PostgresStore) SetUserManualEntitlement(userID, kind string, expiresAt 
 	if kind != "" {
 		grantedAt = time.Now()
 	}
+	// The per-kind columns are what EffectiveEntitlement reads, so the whole
+	// grant is written there too; without them a revoke left access running.
+	var byonExp, routeExp *time.Time
+	if kind == "byon" || kind == "both" {
+		byonExp = expiresAt
+	}
+	if kind == "route_only" || kind == "both" {
+		routeExp = expiresAt
+	}
 	_, err := s.db.Exec(`
 		INSERT INTO user_billing (user_id, manual_entitlement, manual_entitlement_expires_at,
-			manual_entitlement_granted_at, manual_entitlement_granted_by, updated_at)
-		VALUES ($1, $2, $3, $4, $5, NOW())
+			manual_entitlement_granted_at, manual_entitlement_granted_by,
+			manual_entitlement_byon_expires_at, manual_entitlement_route_expires_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
 		ON CONFLICT (user_id) DO UPDATE SET
 			manual_entitlement            = EXCLUDED.manual_entitlement,
 			manual_entitlement_expires_at = EXCLUDED.manual_entitlement_expires_at,
 			manual_entitlement_granted_at = EXCLUDED.manual_entitlement_granted_at,
 			manual_entitlement_granted_by = EXCLUDED.manual_entitlement_granted_by,
+			manual_entitlement_byon_expires_at  = EXCLUDED.manual_entitlement_byon_expires_at,
+			manual_entitlement_route_expires_at = EXCLUDED.manual_entitlement_route_expires_at,
 			updated_at                    = NOW()`,
-		userID, kind, expiresAt, grantedAt, by)
+		userID, kind, expiresAt, grantedAt, by, byonExp, routeExp)
 	return err
 }
 
@@ -513,6 +525,10 @@ type BackupRunRef struct {
 	// when the caller did not ask). A purge aborts it: deleting the key alone
 	// left the parts already uploaded billed in the bucket.
 	UploadID string
+	// OnOwnedNode is the archive's server sitting on a node a tenant owns, so
+	// a node-local archive lies on the customer's disk, not on ours. Only
+	// ListBackupRunsByOwner fills it.
+	OnOwnedNode bool
 }
 
 // ListBackupRunsByOwner returns every backup run for the servers a tenant owns,
@@ -524,10 +540,12 @@ func (s *PostgresStore) ListBackupRunsByOwner(ownerID string) ([]BackupRunRef, e
 	// was written, and deleting against the job's current storage would delete
 	// nothing while dropping the row that pointed at the real object.
 	rows, err := s.db.Query(`
-		SELECT br.id, br.storage_key, COALESCE(br.storage_id, bj.storage_id)
+		SELECT br.id, br.storage_key, COALESCE(br.storage_id, bj.storage_id),
+		       COALESCE(n.owner_id IS NOT NULL, FALSE)
 		FROM backup_runs br
 		JOIN backup_jobs bj ON bj.id = br.job_id
 		JOIN servers s ON s.id = bj.server_id
+		LEFT JOIN nodes n ON n.id = s.node_id
 		WHERE s.owner_id = $1`, ownerID)
 	if err != nil {
 		return nil, err
@@ -537,7 +555,7 @@ func (s *PostgresStore) ListBackupRunsByOwner(ownerID string) ([]BackupRunRef, e
 	for rows.Next() {
 		var ref BackupRunRef
 		var sid sql.NullInt64
-		if err := rows.Scan(&ref.RunID, &ref.StorageKey, &sid); err != nil {
+		if err := rows.Scan(&ref.RunID, &ref.StorageKey, &sid, &ref.OnOwnedNode); err != nil {
 			return nil, err
 		}
 		if sid.Valid {
@@ -574,6 +592,9 @@ func (s *PostgresStore) ListBackupRunsByOwner(ownerID string) ([]BackupRunRef, e
 // disconnect one and archives that are physically gone would start counting
 // again. A run records where it actually went. NULL is read as ours, which is
 // the safe direction: it counts rather than silently exempting.
+//
+// A node-local archive of a server on a tenant-owned node is excluded too: it
+// lies on the customer's own disk.
 func (s *PostgresStore) BackupBytesByOwner(ownerID string) (int64, error) {
 	var total sql.NullInt64
 	err := s.db.QueryRow(`
@@ -584,7 +605,9 @@ func (s *PostgresStore) BackupBytesByOwner(ownerID string) (int64, error) {
 		LEFT JOIN backup_storages bst ON bst.id = br.storage_id
 		WHERE s.owner_id = $1 AND (br.status = 'success' OR (br.status = 'failed' AND br.size_bytes > 0)
 		      OR (br.status = 'running' AND br.uploaded_bytes IS NOT NULL))
-		  AND bst.owner_id IS NULL`, ownerID).Scan(&total)
+		  AND bst.owner_id IS NULL
+		  AND NOT (COALESCE(bst.provider, '') = 'node-local'
+		       AND EXISTS (SELECT 1 FROM nodes n WHERE n.id = s.node_id AND n.owner_id IS NOT NULL))`, ownerID).Scan(&total)
 	if err != nil {
 		return 0, err
 	}
@@ -594,7 +617,8 @@ func (s *PostgresStore) BackupBytesByOwner(ownerID string) (int64, error) {
 // BackupBytesByOwnerOnOwnStorage is the counterpart: what the tenant keeps on a
 // bucket of their own. Not billed and not capped, but shown, because "you are
 // storing 400 GB" is a different sentence from "you are storing 400 GB that we
-// charge you for" and a screen that omitted the first would look wrong.
+// charge you for" and a screen that omitted the first would look wrong. It holds
+// what BackupBytesByOwner leaves out, node-local on their own node included.
 func (s *PostgresStore) BackupBytesByOwnerOnOwnStorage(ownerID string) (int64, error) {
 	var total sql.NullInt64
 	err := s.db.QueryRow(`
@@ -604,7 +628,8 @@ func (s *PostgresStore) BackupBytesByOwnerOnOwnStorage(ownerID string) (int64, e
 		JOIN servers s ON s.id = bj.server_id
 		JOIN backup_storages bst ON bst.id = br.storage_id
 		WHERE s.owner_id = $1 AND (br.status = 'success' OR (br.status = 'failed' AND br.size_bytes > 0))
-		  AND bst.owner_id IS NOT NULL`, ownerID).Scan(&total)
+		  AND (bst.owner_id IS NOT NULL OR (bst.provider = 'node-local'
+		       AND EXISTS (SELECT 1 FROM nodes n WHERE n.id = s.node_id AND n.owner_id IS NOT NULL)))`, ownerID).Scan(&total)
 	if err != nil {
 		return 0, err
 	}

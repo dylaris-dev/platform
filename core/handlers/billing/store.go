@@ -186,7 +186,13 @@ func (h *StoreHandler) VerifyUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.d.Store.GetUserByID(uuid)
-	if err != nil || user == nil {
+	if err != nil && !store.IsNoSuchRow(err) {
+		// Not "exists": false, which the store would act on as final.
+		log.Printf("store: verify-user %s: %v", uuid, err)
+		httpx.SendJSONError(w, "Database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if user == nil {
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "exists": false})
 		return
 	}
@@ -581,7 +587,14 @@ func (h *StoreHandler) Provision(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := h.d.Store.GetUserByID(req.UUID)
-	if err != nil || user == nil {
+	if err != nil && !store.IsNoSuchRow(err) {
+		// A JSON 404 makes the store drop the push for good; a 503 keeps it
+		// pending and retried.
+		log.Printf("store: provision %s: %v", req.UUID, err)
+		httpx.SendJSONError(w, "Database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if user == nil {
 		httpx.SendJSONError(w, "User not found", http.StatusNotFound)
 		return
 	}

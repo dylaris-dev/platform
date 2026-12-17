@@ -35,6 +35,7 @@ type customSweepStore struct {
 	linkRoutes  []store.CoreLinkRoute
 	servers     []models.Server
 	admin       bool
+	clearedNow  bool
 }
 
 func (f *customSweepStore) GetSetting(k string) (string, error) {
@@ -57,6 +58,15 @@ func (f *customSweepStore) GetGatewayCustomDomainLimit(scope string) (*models.Ga
 }
 func (f *customSweepStore) ListCoreLinkRoutesByOwner(string) ([]store.CoreLinkRoute, error) {
 	return f.linkRoutes, nil
+}
+func (f *customSweepStore) GetUserBilling(id string) (*store.UserBilling, error) {
+	b, err := f.overLimitStore.GetUserBilling(id)
+	if err == nil && b != nil && f.clearedNow {
+		cp := *b
+		cp.OverLimitSince = nil
+		return &cp, nil
+	}
+	return b, err
 }
 func (f *customSweepStore) ListServersByOwner(string) ([]models.Server, error) { return f.servers, nil }
 func (f *customSweepStore) GetUserByID(id string) (*models.User, error) {
@@ -123,6 +133,9 @@ type sweepCase struct {
 	own          int // route-only routes on their own domains (durable rows)
 	ownManaged   int // managed server routes on their own domains (Redis)
 	ours         int // route-only routes on our domains
+	oursManaged  int // managed server routes on our domains (Redis, no owner_id)
+	routePool    *int
+	clearedNow   bool // overlimit_since is gone by the time the cutoff re-reads the row
 }
 
 type sweepResult struct {
@@ -155,6 +168,7 @@ func runSweep(t *testing.T, c sweepCase) sweepResult {
 		domains:     c.domains,
 		domainErr:   c.domainErr,
 		admin:       c.admin,
+		clearedNow:  c.clearedNow,
 		servers:     []models.Server{{ID: 1, UUID: "srv-1", Status: "stopped", DesiredState: "stopped"}},
 	}
 	if c.setting != "" {
@@ -173,11 +187,17 @@ func runSweep(t *testing.T, c sweepCase) sweepResult {
 	for i := 0; i < c.ownManaged; i++ {
 		publishRoute(t, rdb, GatewayRoute{Domain: fmt.Sprintf("mc%d.example.org", i), ServerUUID: "srv-1"})
 	}
+	for i := 0; i < c.oursManaged; i++ {
+		publishRoute(t, rdb, GatewayRoute{Domain: fmt.Sprintf("mc%d.eu.dylaris.com", i), ServerUUID: "srv-1"})
+	}
 	// Somebody else's route on their own domain never counts.
 	publishRoute(t, rdb, GatewayRoute{Domain: "other.example.net", CoreOwned: true, OwnerID: "u2"})
 	// ours counts against the address pool: give it room.
 	fs.routeLimit = new(int)
 	*fs.routeLimit = 100
+	if c.routePool != nil {
+		fs.routeLimit = c.routePool
+	}
 
 	s := &BillingLifecycleService{store: fs, redis: rdb, storeEnabled: c.storeEnabled}
 	s.enforceEntitlementLimits(context.Background())
@@ -420,6 +440,36 @@ func TestOverLimitSweepSkipDoesNotClearAStamp(t *testing.T) {
 			r := runSweep(t, c)
 			if len(r.stamps) != 0 || len(r.mails) != 0 || r.cutoff {
 				t.Fatalf("stamps=%+v mails=%d cutoff=%v, want no write at all", r.stamps, len(r.mails), r.cutoff)
+			}
+		})
+	}
+}
+
+// The address pool counts a tenant's server addresses on our domains, as the
+// create path does: the hub publishes them with no owner_id, and counting
+// owner_id alone let a downgraded tenant keep every one of them.
+func TestOverLimitSweepCountsManagedAddressesAgainstThePool(t *testing.T) {
+	pool := func(n int) *int { return &n }
+	stale := time.Now().Add(-OverLimitGrace - time.Hour)
+	for _, tc := range []struct {
+		name       string
+		c          sweepCase
+		wantStamp  string
+		wantCutoff bool
+	}{
+		{"within the pool", sweepCase{storeEnabled: true, routePool: pool(5), ours: 2, oursManaged: 3}, "", false},
+		{"server addresses over the pool: warned", sweepCase{storeEnabled: true, routePool: pool(5), oursManaged: 6}, "set", false},
+		{"mixed over the pool: warned", sweepCase{storeEnabled: true, routePool: pool(5), ours: 2, oursManaged: 4}, "set", false},
+		{"still over after the grace: cut off", sweepCase{storeEnabled: true, routePool: pool(1), oursManaged: 3, since: &stale}, "", true},
+		{"cleared since the list was read: not cut off", sweepCase{storeEnabled: true, routePool: pool(1), oursManaged: 3, since: &stale, clearedNow: true}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runSweep(t, tc.c)
+			if got := r.stamp(t); got != tc.wantStamp {
+				t.Fatalf("stamp = %q, want %q", got, tc.wantStamp)
+			}
+			if r.cutoff != tc.wantCutoff {
+				t.Fatalf("cutoff = %v, want %v", r.cutoff, tc.wantCutoff)
 			}
 		})
 	}

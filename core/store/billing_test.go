@@ -225,3 +225,39 @@ func TestListUserBillingByStatus_ScanErrorPropagates(t *testing.T) {
 		t.Errorf("unmet sqlmock expectations: %v", err)
 	}
 }
+
+// The whole-grant writer must also write the per-kind columns, which are what
+// EffectiveEntitlement reads: a revoke (empty kind) that left them set kept
+// BYON and route-only access running until the old expiry.
+func TestSetUserManualEntitlementWritesThePerKindColumns(t *testing.T) {
+	exp := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		kind              string
+		expires           *time.Time
+		wantByon, wantRte interface{}
+	}{
+		{"", nil, nil, nil},
+		{"", &exp, nil, nil}, // a revoke ignores a stray expiry
+		{"byon", &exp, exp, nil},
+		{"route_only", &exp, nil, exp},
+		{"both", &exp, exp, exp},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock: %v", err)
+			}
+			defer db.Close()
+			s := NewPostgresStore(db)
+			mock.ExpectExec(`manual_entitlement_byon_expires_at\s*=\s*EXCLUDED\.manual_entitlement_byon_expires_at,\s*manual_entitlement_route_expires_at\s*=\s*EXCLUDED\.manual_entitlement_route_expires_at`).
+				WithArgs("user-1", c.kind, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, c.wantByon, c.wantRte).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			if err := s.SetUserManualEntitlement("user-1", c.kind, c.expires, ""); err != nil {
+				t.Fatalf("SetUserManualEntitlement: %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("unmet sqlmock expectations: %v", err)
+			}
+		})
+	}
+}

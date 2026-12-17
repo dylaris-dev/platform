@@ -374,6 +374,36 @@ var ErrUserStillReferenced = errors.New("user is still referenced by other recor
 
 func (s *PostgresStore) DeleteUser(id string) error {
 	_, err := s.db.Exec("DELETE FROM users WHERE id = $1", id)
+	return userDeleteErr(err)
+}
+
+// ErrUserNotDue answers a deletion write for an account that is no longer
+// pending deletion: it signed in, or was made an administrator, after the
+// sweep listed it.
+var ErrUserNotDue = errors.New("account is no longer due for deletion")
+
+// userStillDue is the condition every deletion-sweep write re-applies, so a
+// list read earlier cannot wipe an account that left it meanwhile.
+const userStillDue = `deletion_status = 'pending_deletion'
+		    AND deletion_scheduled_at <= NOW()
+		    AND is_admin = FALSE`
+
+// DeleteUserIfDue is DeleteUser for the deletion sweep: only while the account
+// is still due, else ErrUserNotDue.
+func (s *PostgresStore) DeleteUserIfDue(id string) error {
+	res, err := s.db.Exec("DELETE FROM users WHERE id = $1 AND "+userStillDue, id)
+	if err != nil {
+		return userDeleteErr(err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrUserNotDue
+	}
+	return nil
+}
+
+func userDeleteErr(err error) error {
 	if err != nil {
 		var pqErr *pq.Error
 		// 23503 = foreign_key_violation. Every other reference to users either
@@ -3157,7 +3187,8 @@ func (s *PostgresStore) ListUsersDueForDeletion(now time.Time) ([]string, error)
 		`SELECT id FROM users
 		  WHERE deletion_status = 'pending_deletion'
 		    AND deletion_scheduled_at IS NOT NULL
-		    AND deletion_scheduled_at <= $1`,
+		    AND deletion_scheduled_at <= $1
+		    AND is_admin = FALSE`,
 		now,
 	)
 	if err != nil {
@@ -3196,19 +3227,18 @@ func (s *PostgresStore) AnonymizeUser(userID string) error {
 	// random-bytes bcrypt that nobody knows — login becomes impossible
 	// without a separate admin-reset.
 	// Note: keep is_admin as-is so anonymized accounts can't be re-elevated
-	// just by no-longer-being-an-admin; the job only ever targets non-admins
-	// in the first place.
+	// just by no-longer-being-an-admin. Only an account still due and not an
+	// admin is touched (userStillDue): the sweep's list is read earlier, and
+	// one that signed in or was promoted since answers ErrUserNotDue.
 	tag := fmt.Sprintf("<deleted_user_%s>", userID)
 	// The account's API keys go in the same statement: they authenticate by
 	// their own hash, so an anonymized account kept automation access to every
 	// server it had been invited to. Its SFTP keys likewise: the row and its
-	// invites stay, so they kept signing in under the new username.
-	_, err := s.db.Exec(`
-		WITH keys AS (
-			UPDATE api_keys SET revoked_at = NOW() WHERE user_id = $2 AND revoked_at IS NULL
-		), ssh AS (
-			DELETE FROM user_ssh_keys WHERE user_id = $2
-		)
+	// invites stay, so they kept signing in under the new username. Both
+	// follow the users row, so a skipped account keeps them.
+	var n int
+	err := s.db.QueryRow(`
+		WITH target AS (
 		UPDATE users
 		   SET username = $1,
 		       email = NULL,
@@ -3227,9 +3257,22 @@ func (s *PostgresStore) AnonymizeUser(userID string) error {
 		       deletion_status = 'anonymized',
 		       deletion_scheduled_at = NULL,
 		       deletion_warning_sent_at = NULL
-		 WHERE id = $2
-	`, tag, userID)
-	return err
+		 WHERE id = $2 AND `+userStillDue+`
+		 RETURNING id
+		), keys AS (
+			UPDATE api_keys SET revoked_at = NOW() WHERE user_id IN (SELECT id FROM target) AND revoked_at IS NULL
+		), ssh AS (
+			DELETE FROM user_ssh_keys WHERE user_id IN (SELECT id FROM target)
+		)
+		SELECT COUNT(*) FROM target
+	`, tag, userID).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrUserNotDue
+	}
+	return nil
 }
 
 // ==========================================

@@ -34,6 +34,7 @@ type bookableNotifier interface {
 	ListUserBilling() ([]store.UserBilling, error)
 	GetTrafficLimit(scope, region, kind string) (*models.TrafficLimit, error)
 	InsertNotification(n *models.Notification) (int64, error)
+	GetUserDataBillingEnabled(userID string) (bool, error)
 }
 
 // NotifyBackupBookableChanged tells every tenant who agreed to be charged for
@@ -99,7 +100,17 @@ func NotifyTrafficPurchaseChanged(st bookableNotifier, scope, region, kind strin
 	sent := 0
 	for i := range rows {
 		b := &rows[i]
-		if !b.TrafficBillingEnabled {
+		// Data (relay) overage has its own consent; the player one decides
+		// only the player ceiling.
+		consent := b.TrafficBillingEnabled
+		if kind == TrafficKindRelay {
+			var err error
+			if consent, err = st.GetUserDataBillingEnabled(b.UserID); err != nil {
+				log.Printf("bookable: could not read %s's data consent: %v", b.UserID, err)
+				continue
+			}
+		}
+		if !consent {
 			continue
 		}
 		if ownScope {

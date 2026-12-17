@@ -65,3 +65,38 @@ func TestTenantBackupBytes_CountsConfirmedOrphans(t *testing.T) {
 		t.Errorf("the query did not carry the orphan-counting clause: %v", err)
 	}
 }
+
+// A node-local archive of a server on a tenant-owned node lies on the
+// customer's own disk: neither quota query counts it as our storage.
+func TestBackupQuotaQueriesSkipNodeLocalOnOwnedNodes(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+	s := NewPostgresStore(db)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`AND NOT (COALESCE(bst.provider, '') = 'node-local'
+		       AND EXISTS (SELECT 1 FROM nodes n WHERE n.id = s.node_id AND n.owner_id IS NOT NULL))`)).
+		WithArgs("owner-1").WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(int64(0)))
+	if _, err := s.BackupBytesByOwner("owner-1"); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(`AND COALESCE(bst.provider, '') <> 'node-local'`)).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_id", "sum"}))
+	if _, err := s.TenantBackupBytes(); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(`COALESCE(n.owner_id IS NOT NULL, FALSE)`)).
+		WithArgs("owner-1").WillReturnRows(sqlmock.NewRows([]string{"id", "storage_key", "storage_id", "owned"}).AddRow(1, "k", nil, true))
+	refs, err := s.ListBackupRunsByOwner("owner-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || !refs[0].OnOwnedNode {
+		t.Errorf("refs = %+v, want one on an owned node", refs)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}

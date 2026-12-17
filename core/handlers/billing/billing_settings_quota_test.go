@@ -77,7 +77,7 @@ func TestBillingSettingsRoundTripDoesNotTouchTheBackupAllowance(t *testing.T) {
 	st := &billingSettingsFakeStore{kv: map[string]string{}}
 	h := &BillingHandler{d: Deps{Store: st}}
 
-	if exceeded, _, _ := services.BackupAllowanceExceeded(st, "u1", true, nil); exceeded {
+	if exceeded, _, _ := services.BackupAllowanceExceeded(st, "u1", 0, true, nil); exceeded {
 		t.Fatal("a fresh install already reports the backup allowance as exceeded")
 	}
 
@@ -100,7 +100,7 @@ func TestBillingSettingsRoundTripDoesNotTouchTheBackupAllowance(t *testing.T) {
 	if v, ok := st.kv[services.SettingBackupDefaultUserQuota]; ok {
 		t.Errorf("saving the billing screen wrote the backup allowance as %q", v)
 	}
-	if exceeded, _, quota := services.BackupAllowanceExceeded(st, "u1", true, nil); exceeded {
+	if exceeded, _, quota := services.BackupAllowanceExceeded(st, "u1", 0, true, nil); exceeded {
 		t.Errorf("saving the screen unchanged capped backups at %d bytes for a tenant storing none", quota)
 	}
 }
@@ -120,7 +120,7 @@ func TestBillingSettingsIgnoresALegacyQuotaField(t *testing.T) {
 	if v, ok := st.kv[services.SettingBackupDefaultUserQuota]; ok {
 		t.Errorf("a legacy r2QuotaGb of 0 still reached the allowance as %q", v)
 	}
-	if exceeded, _, _ := services.BackupAllowanceExceeded(st, "u1", true, nil); exceeded {
+	if exceeded, _, _ := services.BackupAllowanceExceeded(st, "u1", 0, true, nil); exceeded {
 		t.Error("a legacy r2QuotaGb still capped backups")
 	}
 }

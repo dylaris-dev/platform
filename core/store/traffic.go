@@ -95,6 +95,8 @@ func (s *PostgresStore) TenantBackupBytes() (map[string]int64, error) {
 		WHERE n.owner_id IS NOT NULL AND (br.status = 'success' OR (br.status = 'failed' AND br.size_bytes > 0)
 		      OR (br.status = 'running' AND br.uploaded_bytes IS NOT NULL))
 		  AND bst.owner_id IS NULL
+		  -- every server here is on a tenant-owned node: node-local is their disk
+		  AND COALESCE(bst.provider, '') <> 'node-local'
 		GROUP BY n.owner_id`)
 	if err != nil {
 		return nil, err

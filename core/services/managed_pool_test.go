@@ -84,7 +84,7 @@ func TestManagedThrottleOnlyPastStoreCap(t *testing.T) {
 		dataConsent:  map[string]bool{},
 	}
 	agg, rdb := newTrafficAggregatorTest(t, fs, true)
-	fs.settings[BeamTenantMaxConnsKey] = "" // the real store answers a missing setting with ""
+	fs.settings[BeamTenantMaxConnsKey] = ""
 	ctx := context.Background()
 	owners := map[string]string{"owner:mg-1": "mg-1", "srv-9": "mg-1"}
 	bw := func() (int64, bool) {

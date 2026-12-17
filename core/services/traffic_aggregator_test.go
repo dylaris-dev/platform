@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -28,9 +29,8 @@ type trafficFakeStore struct {
 	pruneCalls  []time.Time
 	store.Store
 
-	owners     map[string]string
-	ownersErr  error
-	ownersCall int
+	owners    map[string]string
+	ownersErr error
 
 	routes    []store.CoreLinkRoute
 	routesErr error
@@ -62,6 +62,8 @@ type trafficFakeStore struct {
 	managedLimit map[string]*models.TrafficLimit
 	usage        map[string]*store.TrafficUsage
 	billing      map[string]*store.UserBilling
+	// settingErr fails every settings read.
+	settingErr error
 }
 
 type trafficUsageCall struct {
@@ -84,7 +86,6 @@ type trafficBackupCall struct {
 }
 
 func (f *trafficFakeStore) TenantServerOwners() (map[string]string, error) {
-	f.ownersCall++
 	return f.owners, f.ownersErr
 }
 
@@ -192,9 +193,12 @@ func (f *trafficFakeStore) SetTrafficBackupBytes(userID string, period time.Time
 }
 
 func (f *trafficFakeStore) GetSetting(key string) (string, error) {
+	if f.settingErr != nil {
+		return "", f.settingErr
+	}
 	v, ok := f.settings[key]
 	if !ok {
-		return "", errors.New("not found")
+		return "", sql.ErrNoRows
 	}
 	return v, nil
 }
@@ -244,17 +248,17 @@ func assertRedisString(t *testing.T, rdb *redis.Client, key, want string) {
 	}
 }
 
-func TestTrafficAggregator_BYONDisabled_NoOp(t *testing.T) {
+func TestTrafficAggregator_BYONDisabled_BillsNothing(t *testing.T) {
 	fs := &trafficFakeStore{owners: map[string]string{"srv-1": "tenant-a"}}
 	agg, _ := newTrafficAggregatorTest(t, fs, false)
 
 	agg.runOnce(context.Background())
 
-	if fs.ownersCall != 0 {
-		t.Errorf("TenantServerOwners called %d times, want 0 when BYON is disabled", fs.ownersCall)
-	}
 	if len(fs.addUsageCalls) != 0 {
 		t.Errorf("expected no AddTrafficUsage calls, got %+v", fs.addUsageCalls)
+	}
+	if len(fs.setBackupCalls) != 0 {
+		t.Errorf("expected no SetTrafficBackupBytes calls, got %+v", fs.setBackupCalls)
 	}
 }
 
@@ -1635,5 +1639,113 @@ func TestTrafficAggregator_CorruptRegionMarkerStartsOver(t *testing.T) {
 	agg.runOnce(ctx)
 	if len(fs.addRegionCalls) != 1 || fs.addRegionCalls[0].bytes != 50 {
 		t.Fatalf("region calls %+v, want 50 after the restart", fs.addRegionCalls)
+	}
+}
+
+// dupScanHook makes every SCAN page carry its keys twice, which Redis allows
+// (a rehash between cursor calls).
+type dupScanHook struct{}
+
+func (dupScanHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (dupScanHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (dupScanHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if sc, ok := cmd.(*redis.ScanCmd); ok && err == nil {
+			keys, cursor := sc.Val()
+			sc.SetVal(append(keys, keys...), cursor)
+		}
+		return err
+	}
+}
+
+// A key SCAN returns twice in one pass is billed once.
+func TestTrafficAggregator_ScanDuplicatesBilledOnce(t *testing.T) {
+	fs := &trafficFakeStore{owners: map[string]string{"srv-1": "tenant-a"}, backupBytes: map[string]int64{}}
+	agg, rdb := newTrafficAggregatorTest(t, fs, true)
+	mustHSet(t, rdb, "dylaris:traffic:edge:srv-1", map[string]interface{}{"rx:eu": "1000"})
+	rdb.AddHook(dupScanHook{})
+	agg.runOnce(context.Background())
+	if len(fs.addUsageCalls) != 1 || fs.addUsageCalls[0].edge != 1000 {
+		t.Fatalf("usage = %+v, want one tick of 1000", fs.addUsageCalls)
+	}
+	for _, c := range fs.addRegionCalls {
+		if c.bytes != 1000 {
+			t.Errorf("region cell %+v, want 1000", c)
+		}
+	}
+}
+
+// A platform-hosted server moving onto its owner's machine starts billing
+// from the move: its counters' platform-era bytes are seeded, not billed.
+func TestSeedTrafficMarkersBillsOnlyTrafficAfterTheMove(t *testing.T) {
+	fs := &trafficFakeStore{owners: map[string]string{}, backupBytes: map[string]int64{}}
+	agg, rdb := newTrafficAggregatorTest(t, fs, true)
+	ctx := context.Background()
+	edge, relay := "dylaris:traffic:edge:srv-1", "dylaris:traffic:relay:srv-1"
+	mustHSet(t, rdb, edge, map[string]interface{}{"rx:eu": "5000", "vrx:eu": "300", "brx:eu": "200"})
+	mustHSet(t, rdb, relay, map[string]interface{}{"up:eu": "700"})
+
+	if err := SeedTrafficMarkers(ctx, fs, rdb, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	fs.owners["srv-1"] = "tenant-a" // the cutover
+	rdb.HIncrBy(ctx, edge, "rx:eu", 40)
+	rdb.HIncrBy(ctx, edge, "vrx:eu", 10)
+	rdb.HIncrBy(ctx, relay, "up:eu", 5)
+	agg.runOnce(ctx)
+
+	if len(fs.addUsageCalls) != 1 || fs.addUsageCalls[0].edge != 50 || fs.addUsageCalls[0].relayBytes != 5 {
+		t.Fatalf("usage = %+v, want edge=50 relay=5", fs.addUsageCalls)
+	}
+	for _, c := range fs.addRegionCalls {
+		if (c.kind == store.TrafficKindEdge && c.bytes != 50) || (c.kind == store.TrafficKindRelay && c.bytes != 5) {
+			t.Errorf("region cell %+v billed platform-era bytes", c)
+		}
+	}
+	for _, c := range fs.addVoiceCalls {
+		if c.bytes != 10 {
+			t.Errorf("voice cell %+v, want 10", c)
+		}
+	}
+	if len(fs.addBedrockCalls) != 0 {
+		t.Errorf("bedrock cells %+v, want none", fs.addBedrockCalls)
+	}
+}
+
+// While tenancy is off nothing is billed, and switching it on does not charge
+// what moved meanwhile. A flag that cannot be read is not "off": its bytes stay
+// due.
+func TestTrafficAggregator_TenancyOffIsNotBilledLater(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		readErr bool
+		want    int64
+	}{
+		{"off", false, 40},
+		{"unreadable", true, 5040},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &trafficFakeStore{owners: map[string]string{"srv-1": "tenant-a"}, backupBytes: map[string]int64{}}
+			agg, rdb := newTrafficAggregatorTest(t, fs, false)
+			edge := "dylaris:traffic:edge:srv-1"
+			mustHSet(t, rdb, edge, map[string]interface{}{"rx:eu": "5000"})
+			if c.readErr {
+				fs.settingErr = errors.New("db down")
+			}
+			agg.runOnce(context.Background())
+			if len(fs.addUsageCalls) != 0 {
+				t.Fatalf("billed %+v while tenancy is off", fs.addUsageCalls)
+			}
+			fs.settingErr = nil
+			fs.settings["feature_byon_enabled"] = "true"
+			rdb.HIncrBy(context.Background(), edge, "rx:eu", 40)
+			agg.runOnce(context.Background())
+			if len(fs.addUsageCalls) != 1 || fs.addUsageCalls[0].edge != c.want {
+				t.Errorf("usage = %+v, want edge=%d", fs.addUsageCalls, c.want)
+			}
+		})
 	}
 }

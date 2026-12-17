@@ -1138,7 +1138,7 @@ func (b *BackupScheduler) dispatch(ctx context.Context, job models.BackupJob) er
 	// BackupBytesByOwner, and deleteTenantBackups already refuses to touch them
 	// at any retention deadline. Charging them against our ceiling was the one
 	// place that did not take that distinction.
-	if exceeded, used, quota := BackupAllowanceExceeded(b.store, srv.OwnerID, b.storeEnabled, storage); exceeded {
+	if exceeded, used, quota := BackupAllowanceExceeded(b.store, srv.OwnerID, srv.NodeID, b.storeEnabled, storage); exceeded {
 		log.Printf("backup-scheduler: job %d skipped — quota reached (%d/%d GB)", job.ID, used/(1<<30), quota/(1<<30))
 		b.skipRun(job, fmt.Sprintf("Backup storage allowance reached (%d of %d GB used).", used/(1<<30), quota/(1<<30)))
 		return nil
