@@ -127,6 +127,24 @@ func TestIntegrationPlatformListExcludesTenantStorages(t *testing.T) {
 	if len(own) != 1 || own[0].ID != mineID {
 		t.Errorf("the tenant's own list = %+v, want just %d", own, mineID)
 	}
+
+	// The location check before a source delete needs both halves.
+	platformID, err := st.CreateBackupStorage(s3Storage(uniqueName("plat_"), nil, false))
+	if err != nil {
+		t.Fatalf("platform storage: %v", err)
+	}
+	t.Cleanup(func() { st.DeleteBackupStorage(platformID) })
+	all, err := st.ListAllBackupStorages()
+	if err != nil {
+		t.Fatalf("ListAllBackupStorages: %v", err)
+	}
+	found := map[int]bool{}
+	for _, bs := range all {
+		found[bs.ID] = true
+	}
+	if !found[mineID] || !found[platformID] {
+		t.Errorf("the full list misses a storage: tenant %v, platform %v", found[mineID], found[platformID])
+	}
 }
 
 // The quota counts what a tenant stores ON OURS and nothing else.

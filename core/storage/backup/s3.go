@@ -170,21 +170,23 @@ func (s *S3Storage) Put(ctx context.Context, key string, r io.Reader, size int64
 	// Over HTTPS the SDK signs UNSIGNED-PAYLOAD and streams any body. Over plain
 	// HTTP it must hash the payload first, so a body it cannot seek fails with
 	// "failed to compute payload hash: ... request stream is not seekable" - the
-	// usual LAN MinIO is exactly that endpoint. Spool such a body to a temp file;
-	// every caller already bounds what it writes.
-	if _, seekable := r.(io.ReadSeeker); !seekable && s.plainHTTP {
+	// usual LAN MinIO is exactly that endpoint. Over HTTPS the same body without
+	// a known size goes out chunked, with no Content-Length, which AWS S3 refuses;
+	// size 0 is "unknown" here, so an empty object is such a body too. Spool both
+	// to a temp file; every caller already bounds what it writes.
+	if _, seekable := r.(io.ReadSeeker); !seekable && (s.plainHTTP || size <= 0) {
 		f, err := os.CreateTemp("", "dylaris-s3-put-*")
 		if err != nil {
-			return fmt.Errorf("spool for plain-HTTP upload: %w", err)
+			return fmt.Errorf("spool for upload: %w", err)
 		}
 		defer os.Remove(f.Name())
 		defer f.Close()
 		n, err := io.Copy(f, r)
 		if err != nil {
-			return fmt.Errorf("spool for plain-HTTP upload: %w", err)
+			return fmt.Errorf("spool for upload: %w", err)
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return fmt.Errorf("spool for plain-HTTP upload: %w", err)
+			return fmt.Errorf("spool for upload: %w", err)
 		}
 		r, size = f, n
 	}

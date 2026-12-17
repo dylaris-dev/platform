@@ -199,8 +199,9 @@ const serverPacksPurgedKey = "modpack_server_packs_purged_at"
 //
 // It never fails the boot: any error is logged and the marker stays unset, so
 // the next start tries again. Deleting is idempotent, so a retry only repeats
-// work. Without a modpack storage nothing was ever stored, and nothing is
-// recorded either, for the same reason PurgeLibraryStorage leaves it unset.
+// work. Without a modpack storage there is nothing to walk, and nothing is
+// recorded either: a storage configured later may still hold the packs, and
+// only keys this install recorded are deleted from it.
 func (s *Manager) PurgeStoredServerPacks(ctx context.Context) {
 	if s == nil || s.Store == nil {
 		return

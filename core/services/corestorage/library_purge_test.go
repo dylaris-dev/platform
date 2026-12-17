@@ -2,6 +2,7 @@ package corestorage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,4 +108,73 @@ func TestPurgeLibraryStorageOnlyWhereTheLibraryRan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failMarkerStore cannot record the finished purge.
+type failMarkerStore struct{ purgeFakeStore }
+
+func (f *failMarkerStore) SetSetting(k, v string) error {
+	if k == libraryPurgedKey {
+		return errors.New("db down")
+	}
+	return f.purgeFakeStore.SetSetting(k, v)
+}
+
+// The Library's files can only be where Core storage pointed on the first start
+// after its removal. A location configured later may be a shared root with a
+// library/ folder of its own.
+func TestPurgeLibraryStorageNeverFollowsALaterLocation(t *testing.T) {
+	newRoot := func(t *testing.T) (root, keep string) {
+		base := t.TempDir()
+		keep = filepath.Join(base, "library", "foreign.txt")
+		if err := os.MkdirAll(filepath.Dir(keep), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.ToSlash(strings.TrimPrefix(base, filepath.VolumeName(base))), keep
+	}
+	configure := func(values map[string]string, root string) {
+		values[KeyBackend], values[KeyPath], values[KeyPathConfirm] = "path", root, "true"
+	}
+
+	t.Run("configured only after the first start", func(t *testing.T) {
+		values := map[string]string{libraryPurgePendingKey: "true"}
+		s := &Manager{Store: &purgeFakeStore{coreStorageFakeStore{values: values}}}
+		s.PurgeLibraryStorage(context.Background())
+		root, keep := newRoot(t)
+		configure(values, root)
+		s.PurgeLibraryStorage(context.Background())
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("a foreign library/ was deleted: %v", err)
+		}
+	})
+	t.Run("moved before the purge was recorded", func(t *testing.T) {
+		first, gone := newRoot(t)
+		values := map[string]string{libraryPurgePendingKey: "true"}
+		configure(values, first)
+		st := purgeFakeStore{coreStorageFakeStore{values: values}}
+		(&Manager{Store: &failMarkerStore{st}}).PurgeLibraryStorage(context.Background())
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("the first start did not purge: %v", err)
+		}
+		second, keep := newRoot(t)
+		configure(values, second)
+		(&Manager{Store: &st}).PurgeLibraryStorage(context.Background())
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("a foreign library/ was deleted: %v", err)
+		}
+	})
+	t.Run("same location retries", func(t *testing.T) {
+		root, _ := newRoot(t)
+		values := map[string]string{libraryPurgePendingKey: "true"}
+		configure(values, root)
+		st := purgeFakeStore{coreStorageFakeStore{values: values}}
+		(&Manager{Store: &failMarkerStore{st}}).PurgeLibraryStorage(context.Background())
+		(&Manager{Store: &st}).PurgeLibraryStorage(context.Background())
+		if values[libraryPurgedKey] == "" {
+			t.Error("the retry at the same location did not finish")
+		}
+	})
 }

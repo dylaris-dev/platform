@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -24,13 +25,16 @@ type fakeWriter struct {
 	err     error
 }
 
-func (w *fakeWriter) Write(_ context.Context, key string, r io.Reader) error {
+func (w *fakeWriter) Write(_ context.Context, key string, r io.Reader, size int64) error {
 	if w.err != nil {
 		return w.err
 	}
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return err
+	}
+	if size != int64(len(b)) {
+		return fmt.Errorf("%s: told size %d, got %d bytes", key, size, len(b))
 	}
 	w.written[key] = string(b)
 	return nil

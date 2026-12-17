@@ -146,7 +146,10 @@ type smResolver struct {
 	// distinctErr is what EnsureDistinctDataSetLocations returns, i.e. the
 	// row-to-row same-location refusal the real resolver computes from the two
 	// data sets' physical locations.
-	distinctErr    error
+	distinctErr error
+	// lateConsumer is what the source-delete check returns once the config is
+	// switched: a consumer that moved onto the source while the job ran.
+	lateConsumer   error
 	distinctCalled int
 
 	mu           sync.Mutex
@@ -208,7 +211,19 @@ func (r *smResolver) distinctChecks() int {
 	return r.distinctCalled
 }
 
-func (r *smResolver) EnsureSourceDeletable(context.Context, string) error { return nil }
+// SourceDeleteCheck fails a lookup made after the switch: the active config no
+// longer names the source then.
+func (r *smResolver) SourceDeleteCheck(context.Context, string) (func(context.Context) error, error) {
+	if _, switched, _, _ := r.state(); switched {
+		return nil, errors.New("source looked up after the config switch")
+	}
+	return func(context.Context) error {
+		if _, switched, _, _ := r.state(); switched {
+			return r.lateConsumer
+		}
+		return nil
+	}, nil
+}
 
 func (r *smResolver) SwitchConfig(_ context.Context, _ string, cfg StorageTargetConfig, _ StorageLocationPin) error {
 	r.mu.Lock()
@@ -647,6 +662,33 @@ func TestStorageMigration_DeleteNeverPrecedesTheConfigSwitch(t *testing.T) {
 	}
 	if len(target.snapshot()) != 2 {
 		t.Errorf("target = %v, want both objects", target.snapshot())
+	}
+}
+
+// A consumer that moves onto the source while the job runs is only visible to
+// the second check, after the switch. It stops the delete, not the switch.
+func TestStorageMigration_ALateConsumerOfTheSourceStopsTheDelete(t *testing.T) {
+	src := newSMDataSet("library", "Library (source)")
+	src.put("a.jar", "aaa")
+	res := &smResolver{
+		sets:         map[string]*smDataSet{"library": src},
+		labels:       map[string]string{"library": "path:/mnt/old/library"},
+		adHoc:        newSMDataSet("library", "Library (ad-hoc target)"),
+		lateConsumer: errors.New("a backup storage lives there"),
+	}
+	svc := NewStorageMigrationService(newStorageMigrationTestRedis(t), newSMStore(), res)
+	if _, err := svc.Start(context.Background(), StorageMigrationRequest{
+		Kind: StorageJobMigrate, DataSet: "library", VerifyMode: "full", DeleteSource: true,
+		TargetConfig: adHocTargetConfig(),
+	}, "admin", "root"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	done := waitForPhase(t, svc, StoragePhaseDone, StoragePhaseFailed)
+	if done.Phase != StoragePhaseFailed || !done.ConfigSwitched || !strings.Contains(done.Error, "a backup storage lives there") {
+		t.Fatalf("phase %q, switched %v, error %q; want a failure after the switch naming the consumer", done.Phase, done.ConfigSwitched, done.Error)
+	}
+	if len(src.snapshot()) != 1 {
+		t.Fatalf("source = %v, want it untouched", src.snapshot())
 	}
 }
 

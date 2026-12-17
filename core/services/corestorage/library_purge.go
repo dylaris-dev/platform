@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"dylaris-core/storage"
@@ -16,17 +17,24 @@ import (
 const libraryPurgedKey = "library_purged_at"
 
 // libraryPurgePendingKey is set by database phase 49 (applyLibraryRemoval) when
-// it found the Library's leftovers, i.e. the Library ran on this install.
-const libraryPurgePendingKey = "library_purge_pending"
+// it found the Library's leftovers, i.e. the Library ran on this install. The
+// first start replaces libraryPurgeUnpinned with the location to purge.
+const (
+	libraryPurgePendingKey = "library_purge_pending"
+	libraryPurgeUnpinned   = "true"
+)
 
 // PurgeLibraryStorage deletes everything the removed Library left under the
 // Core storage "library" prefix, once, and only on an install phase 49 found
 // the Library's leftovers on (libraryPurgePendingKey).
 //
-// It never fails the boot. Any error is logged and the marker stays unset, so
-// the next start tries again. Without a Core storage config there is nothing to
-// delete yet, and the marker is left unset for the same reason: a config saved
-// later may point at a storage that still holds the files.
+// Only the location Core storage uses on the first start is ever purged. One
+// configured later may be a shared root with a library/ folder of its own, so
+// without a usable config, or once the location changed, the purge is closed
+// without deleting: files left behind are harmless, a foreign folder is not.
+//
+// It never fails the boot. A storage or write error is logged and the marker
+// stays unset, so the next start tries again.
 func (s *Manager) PurgeLibraryStorage(ctx context.Context) {
 	if s.Store == nil {
 		return
@@ -36,7 +44,7 @@ func (s *Manager) PurgeLibraryStorage(ctx context.Context) {
 		log.Printf("library purge: reading %s failed, retrying on the next start: %v", libraryPurgedKey, err)
 		return
 	}
-	if done != "" || !s.Configured() {
+	if done != "" {
 		return
 	}
 	// Without the phase-49 evidence this install never ran the Library, and a
@@ -48,6 +56,25 @@ func (s *Manager) PurgeLibraryStorage(ctx context.Context) {
 	}
 	if pending == "" {
 		return
+	}
+	cfg, err := s.EffectiveConfig()
+	if err == nil {
+		err = Validate(cfg)
+	}
+	location := strings.Join([]string{cfg.Backend, cfg.Path, cfg.S3Endpoint, cfg.S3Bucket, cfg.S3Prefix}, "|")
+	if err != nil || (pending != libraryPurgeUnpinned && pending != location) {
+		if err := s.Store.SetSetting(libraryPurgedKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			log.Printf("library purge: recording that there is nothing to purge failed, retrying on the next start: %v", err)
+			return
+		}
+		log.Printf("library purge: Core storage is not configured or has moved, nothing was deleted; a %s/ folder the removed Library left behind can be deleted by hand", PrefixLibrary)
+		return
+	}
+	if pending == libraryPurgeUnpinned {
+		if err := s.Store.SetSetting(libraryPurgePendingKey, location); err != nil {
+			log.Printf("library purge: recording the location failed, retrying on the next start: %v", err)
+			return
+		}
 	}
 	n, err := purgeLibraryPrefix(ctx, s.BuildProvider)
 	if err != nil {

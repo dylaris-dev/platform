@@ -722,21 +722,28 @@ func (r *StorageDataSetResolver) ResolveTarget(_ context.Context, sourceID strin
 	return storagemigrate.NewProviderDataSet(sourceID, "Migration target", prov, coreStorageExcludes(sourceID)...), label, nil
 }
 
-// EnsureSourceDeletable refuses deleting the Core file storage source while
+// SourceDeleteCheck pins where the Core file storage is now and returns the
+// check for it. The job runs it again after the switch, when the effective
+// config already names the target.
+func (r *StorageDataSetResolver) SourceDeleteCheck(_ context.Context, sourceID string) (func(context.Context) error, error) {
+	if sourceID != CoreStorageDataSetID {
+		return func(context.Context) error { return nil }, nil
+	}
+	core, err := r.cs.EffectiveConfig()
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) error { return r.ensureSourceDeletable(core) }, nil
+}
+
+// ensureSourceDeletable refuses deleting the Core file storage source while
 // something the switch does not repoint keeps data at, inside or around its
 // root: modpacks, templates or server backups on the same connection, bucket
 // or directory. The data set covers the whole root, so the delete would take
 // their objects too while their own settings still name the source.
 // Only CoreStorageDataSetID needs it: the modpacks data set is its own
 // namespace, and the per-namespace data sets cannot delete.
-func (r *StorageDataSetResolver) EnsureSourceDeletable(_ context.Context, sourceID string) error {
-	if sourceID != CoreStorageDataSetID {
-		return nil
-	}
-	core, err := r.cs.EffectiveConfig()
-	if err != nil {
-		return err
-	}
+func (r *StorageDataSetResolver) ensureSourceDeletable(core corestorage.Config) error {
 	type consumer struct {
 		what string
 		cfgs []corestorage.Config
@@ -754,12 +761,16 @@ func (r *StorageDataSetResolver) EnsureSourceDeletable(_ context.Context, source
 		consumers = append(consumers, consumer{"Modpack storage", packs, sub})
 	}
 
-	storages, err := r.st.ListBackupStorages()
+	// Users' own storages too: one of them may sit in the same bucket.
+	storages, err := r.st.ListAllBackupStorages()
 	if err != nil {
 		return fmt.Errorf("list backup storages: %w", err)
 	}
 	for _, bs := range storages {
 		c := consumer{what: fmt.Sprintf("Backup storage %q", bs.Name)}
+		if bs.OwnerID != nil {
+			c.what = fmt.Sprintf("Backup storage %q of user %s", bs.Name, *bs.OwnerID)
+		}
 		var bad error
 		switch bs.Provider {
 		case "core-storage", "node-local":

@@ -22,11 +22,11 @@ func TestTemplateStorageRoundTrip(t *testing.T) {
 	files := map[string]string{"a.yml": "alpha", "plugins/b/c.yml": "gamma-gamma"}
 
 	for rel, body := range files {
-		if err := templateWrite(ctx, prov, root, rel, strings.NewReader(body)); err != nil {
+		if err := templateWrite(ctx, prov, root, rel, strings.NewReader(body), int64(len(body))); err != nil {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
-	if err := templateWrite(ctx, prov, root, "../x", strings.NewReader("evil")); err == nil {
+	if err := templateWrite(ctx, prov, root, "../x", strings.NewReader("evil"), 4); err == nil {
 		t.Fatal("write of ../x was accepted")
 	}
 

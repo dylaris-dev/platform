@@ -17,6 +17,7 @@ import (
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/services"
 	"dylaris-core/services/corestorage"
+	"dylaris-core/storage"
 	backupstorage "dylaris-core/storage/backup"
 	"dylaris-core/store"
 )
@@ -386,11 +387,9 @@ func targetIsEmpty(ctx context.Context, db *sql.DB) (bool, error) {
 
 // coreStorageAreaWriter writes one object into a scoped Core storage area.
 type coreStorageAreaWriter struct {
-	prov interface {
-		WriteFile(ctx context.Context, path string, content io.Reader) error
-	}
+	prov storage.StorageProvider
 }
 
-func (w *coreStorageAreaWriter) Write(ctx context.Context, key string, r io.Reader) error {
-	return w.prov.WriteFile(ctx, key, r)
+func (w *coreStorageAreaWriter) Write(ctx context.Context, key string, r io.Reader, size int64) error {
+	return storage.WriteFileSized(ctx, w.prov, key, r, size)
 }

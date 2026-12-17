@@ -109,14 +109,13 @@ func (s *Manager) TemplateList(ctx context.Context, t *models.Template) ([]stora
 	return templateList(ctx, prov, root)
 }
 
-// TemplateWrite stores one file. size is accepted for call-site symmetry; the
-// provider streams until EOF.
-func (s *Manager) TemplateWrite(ctx context.Context, t *models.Template, rel string, r io.Reader, _ int64) error {
+// TemplateWrite stores one file of size bytes.
+func (s *Manager) TemplateWrite(ctx context.Context, t *models.Template, rel string, r io.Reader, size int64) error {
 	prov, root, err := s.TemplateStore(t)
 	if err != nil {
 		return err
 	}
-	return templateWrite(ctx, prov, root, rel, r)
+	return templateWrite(ctx, prov, root, rel, r, size)
 }
 
 func (s *Manager) TemplateRead(ctx context.Context, t *models.Template, rel string) (io.ReadCloser, error) {
@@ -173,12 +172,12 @@ func templateList(ctx context.Context, prov storage.StorageProvider, root string
 	return out, nil
 }
 
-func templateWrite(ctx context.Context, prov storage.StorageProvider, root, rel string, r io.Reader) error {
+func templateWrite(ctx context.Context, prov storage.StorageProvider, root, rel string, r io.Reader, size int64) error {
 	clean, ok := services.TemplateRelPath(rel)
 	if !ok {
 		return fmt.Errorf("%w: %q", errTemplatePath, rel)
 	}
-	return prov.WriteFile(ctx, root+"/"+clean, r)
+	return storage.WriteFileSized(ctx, prov, root+"/"+clean, r, size)
 }
 
 func templateRead(ctx context.Context, prov storage.StorageProvider, root, rel string) (io.ReadCloser, error) {

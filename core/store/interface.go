@@ -451,6 +451,9 @@ type Store interface {
 	// somebody else's backups; ListBackupStoragesByOwner is the other half.
 	ListBackupStorages() ([]models.BackupStorage, error)
 	ListBackupStoragesByOwner(ownerID string) ([]models.BackupStorage, error)
+	// ListAllBackupStorages is both halves. Only for checks on where data lives,
+	// never for a list somebody picks a target from.
+	ListAllBackupStorages() ([]models.BackupStorage, error)
 	GetBackupStorage(id int) (*models.BackupStorage, error)
 	GetDefaultBackupStorage() (*models.BackupStorage, error)
 	// GetUserDefaultBackupStorage is the middle step of the resolution chain.

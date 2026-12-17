@@ -52,6 +52,11 @@ func (s *PostgresStore) ListBackupStoragesByOwner(ownerID string) ([]models.Back
 	return s.listBackupStorages(`owner_id = $1`, ownerID)
 }
 
+// ListAllBackupStorages returns the platform's and every tenant's storages.
+func (s *PostgresStore) ListAllBackupStorages() ([]models.BackupStorage, error) {
+	return s.listBackupStorages(`TRUE`)
+}
+
 func (s *PostgresStore) listBackupStorages(where string, args ...interface{}) ([]models.BackupStorage, error) {
 	rows, err := s.db.Query(`SELECT `+backupStorageCols+` FROM backup_storages WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {

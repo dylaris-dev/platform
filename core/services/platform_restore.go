@@ -60,7 +60,7 @@ type PlatformRestoreResult struct {
 
 // CoreStorageWriter writes one object into a scoped Core storage area.
 type CoreStorageWriter interface {
-	Write(ctx context.Context, key string, r io.Reader) error
+	Write(ctx context.Context, key string, r io.Reader, size int64) error
 }
 
 // ResealTarget is the slice of a store bound to the RESTORED database.
@@ -305,7 +305,7 @@ func (r *PlatformRestorer) Restore(ctx context.Context, src io.Reader, passphras
 				})
 				return res, err
 			}
-			if err := w.Write(ctx, key, io.LimitReader(tr, hdr.Size)); err != nil {
+			if err := w.Write(ctx, key, io.LimitReader(tr, hdr.Size), hdr.Size); err != nil {
 				res.Components = append(res.Components, models.PlatformBackupComponent{
 					Kind: area, Status: models.PlatformBackupFailed, Message: fmt.Sprintf("%s: %v", key, err),
 				})

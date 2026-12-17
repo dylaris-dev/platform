@@ -135,11 +135,14 @@ func TestUpdateConnectionGuardsWhatUsesIt(t *testing.T) {
 	base := corestorage.ConnectionConfig{Endpoint: "https://s3.example", Bucket: "b", Prefix: "p"}
 	moved := base
 	moved.Prefix = "other"
+	slashed, leading := base, base
+	slashed.Prefix, leading.Prefix = "p/", "/p"
 	core := map[string]string{corestorage.KeyConnectionID: "5"}
 	packs := map[string]string{corestorage.KeyModpackConnectionID: "5"}
 	cases := []struct {
 		name     string
 		settings map[string]string
+		stored   *corestorage.ConnectionConfig // nil = base
 		config   corestorage.ConnectionConfig
 		secret   string
 		relocate bool
@@ -152,6 +155,12 @@ func TestUpdateConnectionGuardsWhatUsesIt(t *testing.T) {
 		{name: "used by modpacks, moved and confirmed", settings: packs, config: moved, relocate: true, want: 200},
 		{name: "used by modpacks, renamed only", settings: packs, config: base, want: 200},
 		{name: "used by core storage, moved", settings: core, config: moved, want: 409},
+		// The slash is part of every object key ("p//templates/..."), so adding
+		// or removing it relocates everything.
+		{name: "used by core storage, trailing slash added", settings: core, config: slashed, want: 409},
+		{name: "used by core storage, trailing slash removed", settings: core, stored: &slashed, config: base, want: 409},
+		{name: "trailing slash while a storage migration runs", config: slashed, relocate: true, job: true, want: 409},
+		{name: "used by modpacks, leading slash only", settings: packs, config: leading, want: 200},
 		{name: "unused but a storage migration runs", config: moved, relocate: true, job: true, want: 409},
 		{name: "rename while a storage migration runs", config: base, job: true, want: 200},
 		// Two Cores and no verifier: the round cannot run, so it is refused.
@@ -163,8 +172,12 @@ func TestUpdateConnectionGuardsWhatUsesIt(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			stored := base
+			if c.stored != nil {
+				stored = *c.stored
+			}
 			fs := &connFakeStore{settings: c.settings, existing: &models.StorageConnection{
-				ID: 5, Provider: "s3", Config: cfg(base), AccessKey: "AK", SecretAccessKey: "SK", SecretSet: true}}
+				ID: 5, Provider: "s3", Config: cfg(stored), AccessKey: "AK", SecretAccessKey: "SK", SecretSet: true}}
 			rdb := multiCoreRedis(t, append([]string{"a"}, c.cores...)...)
 			if c.job {
 				rdb.Set(context.Background(), "dylaris:storagemigration:lock", "job-1", 0)
@@ -236,6 +249,11 @@ func TestCoreStorageSourceDeleteSparesOtherConsumers(t *testing.T) {
 	backup := func(provider, cfg string) []models.BackupStorage {
 		return []models.BackupStorage{{ID: 1, Name: "bk", Provider: provider, Config: json.RawMessage(cfg)}}
 	}
+	owned := func(cfg string) []models.BackupStorage {
+		bs, owner := backup("s3", cfg), "user-1"
+		bs[0].OwnerID = &owner
+		return bs
+	}
 	cases := []struct {
 		name      string
 		settings  map[string]string
@@ -248,6 +266,8 @@ func TestCoreStorageSourceDeleteSparesOtherConsumers(t *testing.T) {
 		{name: "backups on another connection", storages: backup("connection", `{"connectionId":2}`)},
 		{name: "backups on core storage follow the switch", storages: backup("core-storage", `{}`)},
 		{name: "s3 backups in the same bucket", storages: backup("s3", `{"endpoint":"https://s3.example","bucket":"b","prefix":"x"}`), wantErr: true},
+		{name: "a user's own s3 backups in the same bucket", storages: owned(`{"endpoint":"https://s3.example","bucket":"b","prefix":"my-backups"}`), wantErr: true},
+		{name: "a user's own s3 backups in another bucket", storages: owned(`{"endpoint":"https://s3.example","bucket":"mine"}`)},
 		{name: "unreadable backup config", storages: backup("connection", `{`), wantErr: true},
 		{name: "templates on the same connection", templates: map[int]int{1: 3}, wantErr: true},
 		{name: "new templates default to the same connection", settings: map[string]string{services.TemplatesStorageConnectionKey: "1"}, wantErr: true},
@@ -263,8 +283,52 @@ func TestCoreStorageSourceDeleteSparesOtherConsumers(t *testing.T) {
 			}
 			fs.storages = c.storages
 			res := newResolver(testDeps(Deps{Store: fs}))
-			if err := res.EnsureSourceDeletable(context.Background(), CoreStorageDataSetID); (err != nil) != c.wantErr {
+			check, err := res.SourceDeleteCheck(context.Background(), CoreStorageDataSetID)
+			if err != nil {
+				t.Fatalf("SourceDeleteCheck: %v", err)
+			}
+			if err := check(context.Background()); (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, want error %v", err, c.wantErr)
+			}
+		})
+	}
+}
+
+// The switch repoints Core storage before the delete, so the check that runs in
+// between must still be about the source: a consumer at the target is no reason
+// to refuse, and one that moved onto the source since Start is.
+func TestSourceDeleteCheckStaysOnTheSourceAfterTheSwitch(t *testing.T) {
+	conn := func(id int, bucket string) models.StorageConnection {
+		b, _ := json.Marshal(corestorage.ConnectionConfig{Endpoint: "https://s3.example", Bucket: bucket})
+		return models.StorageConnection{ID: id, Name: bucket, Provider: "s3", Config: b, AccessKey: "AK", SecretAccessKey: "SK"}
+	}
+	cases := []struct {
+		name    string
+		late    string // default template connection saved while the job runs
+		wantErr bool
+	}{
+		{"templates on the target", "2", false},
+		{"templates on the source", "1", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &sharedRootStore{storageMigrationFakeStore: newStorageMigrationFakeStore(), conns: []models.StorageConnection{conn(1, "src"), conn(2, "tgt")}}
+			fs.kv[corestorage.KeyConnectionID] = "1"
+			res := newResolver(testDeps(Deps{Store: fs, Redis: multiCoreRedis(t, "core-a")}))
+			ctx := context.Background()
+			check, err := res.SourceDeleteCheck(ctx, CoreStorageDataSetID)
+			if err != nil {
+				t.Fatalf("SourceDeleteCheck: %v", err)
+			}
+			if err := check(ctx); err != nil {
+				t.Fatalf("at Start: %v", err)
+			}
+			fs.kv[services.TemplatesStorageConnectionKey] = c.late
+			if err := res.SwitchConfig(ctx, CoreStorageDataSetID, services.StorageTargetConfig{ConnectionID: 2}, services.StorageLocationPin{}); err != nil {
+				t.Fatalf("SwitchConfig: %v", err)
+			}
+			if err := check(ctx); (err != nil) != c.wantErr {
+				t.Fatalf("before the delete: err = %v, want error %v", err, c.wantErr)
 			}
 		})
 	}

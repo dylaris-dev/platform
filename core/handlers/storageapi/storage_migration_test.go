@@ -50,6 +50,15 @@ func (f *storageMigrationFakeStore) SetSetting(k, v string) error {
 	return nil
 }
 func (f *storageMigrationFakeStore) ListBackupStorages() ([]models.BackupStorage, error) {
+	var out []models.BackupStorage
+	for _, bs := range f.storages {
+		if bs.OwnerID == nil {
+			out = append(out, bs)
+		}
+	}
+	return out, nil
+}
+func (f *storageMigrationFakeStore) ListAllBackupStorages() ([]models.BackupStorage, error) {
 	return f.storages, nil
 }
 func (f *storageMigrationFakeStore) GetBackupStorage(id int) (*models.BackupStorage, error) {

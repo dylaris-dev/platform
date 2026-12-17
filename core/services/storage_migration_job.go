@@ -378,12 +378,13 @@ type StorageDataSetResolver interface {
 	// a config saved mid-run): the source would then be deleted while the
 	// live config points at a location that was never copied to.
 	SwitchConfig(ctx context.Context, sourceID string, cfg StorageTargetConfig, pin StorageLocationPin) error
-	// EnsureSourceDeletable refuses deleting sourceID's objects when another
-	// live consumer that the switch does not repoint keeps its data at or
-	// inside the source location (e.g. backups or templates on the connection
-	// Core file storage also uses). Checked at Start and again before the
-	// delete.
-	EnsureSourceDeletable(ctx context.Context, sourceID string) error
+	// SourceDeleteCheck returns a check that refuses deleting sourceID's
+	// objects when another live consumer that the switch does not repoint keeps
+	// its data at or inside the source location (e.g. backups or templates on
+	// the connection Core file storage also uses). It runs at Start and again
+	// before the delete. The source location is resolved by this call, not by
+	// the check: by the second run the active config names the target.
+	SourceDeleteCheck(ctx context.Context, sourceID string) (func(context.Context) error, error)
 }
 
 // StorageLocationPin is where a job's source and target resolved at Start, as
@@ -455,8 +456,12 @@ func (s *StorageMigrationService) Start(ctx context.Context, req StorageMigratio
 			}
 		}
 	}
+	var sourceDeletable func(context.Context) error
 	if req.DeleteSource {
-		if err := s.resolver.EnsureSourceDeletable(ctx, req.DataSet); err != nil {
+		if sourceDeletable, err = s.resolver.SourceDeleteCheck(ctx, req.DataSet); err != nil {
+			return nil, err
+		}
+		if err := sourceDeletable(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -522,7 +527,7 @@ func (s *StorageMigrationService) Start(ctx context.Context, req StorageMigratio
 	out := job.snapshot()
 	s.mu.Unlock()
 
-	go s.run(req, src, target)
+	go s.run(req, src, target, sourceDeletable)
 	return out, nil
 }
 
@@ -583,7 +588,7 @@ func (s *StorageMigrationService) cancelled(jobID string) bool {
 	return err == nil && v == jobID
 }
 
-func (s *StorageMigrationService) run(req StorageMigrationRequest, src, target storagemigrate.DataSet) {
+func (s *StorageMigrationService) run(req StorageMigrationRequest, src, target storagemigrate.DataSet, sourceDeletable func(context.Context) error) {
 	ctx := context.Background()
 	jobID := s.jobID()
 	defer func() {
@@ -814,7 +819,7 @@ func (s *StorageMigrationService) run(req StorageMigrationRequest, src, target s
 			return
 		}
 		// Again, now: a consumer may have been pointed at the source since Start.
-		if derr := s.resolver.EnsureSourceDeletable(ctx, req.DataSet); derr != nil {
+		if derr := sourceDeletable(ctx); derr != nil {
 			s.fail("The copy verified and the active config now points at the target, but nothing was deleted from the source: " + derr.Error())
 			return
 		}

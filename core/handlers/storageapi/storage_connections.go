@@ -50,13 +50,15 @@ type storageConnectionRequest struct {
 
 // storageConnectionLocation is where a connection's objects live. Credentials
 // are not part of it: another key pair on the same bucket and prefix reads the
-// same objects.
+// same objects. A leading slash is dropped by every provider; a trailing one is
+// part of the keys ("p/" stores under "p//templates", see
+// corestorage.EnsureRootAddressable), so it counts.
 func storageConnectionLocation(raw json.RawMessage) [3]string {
 	var cfg corestorage.ConnectionConfig
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cfg)
 	}
-	return [3]string{cfg.Endpoint, cfg.Bucket, strings.Trim(cfg.Prefix, "/")}
+	return [3]string{cfg.Endpoint, cfg.Bucket, strings.TrimLeft(cfg.Prefix, "/")}
 }
 
 // errConnectionInUseCode tells the panel a confirmed retry (relocate) may save.
