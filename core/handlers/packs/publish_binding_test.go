@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,10 +39,16 @@ func (s *publishBindingStore) UpdatePack(p *models.Pack) error {
 	return nil
 }
 
-type publishBindingPAT struct{ loadedFor string }
+// The lock is for the tests that import concurrently.
+type publishBindingPAT struct {
+	mu        sync.Mutex
+	loadedFor string
+}
 
 func (p *publishBindingPAT) LoadPAT(owner string) (string, string, error) {
+	p.mu.Lock()
 	p.loadedFor = owner
+	p.mu.Unlock()
 	return "test-owner-pat", "owner", nil
 }
 
