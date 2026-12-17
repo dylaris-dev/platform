@@ -103,7 +103,17 @@ type PackBuild struct {
 	// ImportedFrom names where a build came from when this panel did not
 	// create it: "modrinth" for a version imported from its Modrinth project.
 	ImportedFrom string `json:"importedFrom,omitempty"`
+	// ImportVersionID is the Modrinth version an import created this row for,
+	// set from the start and kept: unique per pack, so two imports of one
+	// version cannot both get a build. ModrinthVersionID follows at the end.
+	ImportVersionID string `json:"-"`
+	// Publishing: a publish of this build holds a live claim.
+	Publishing bool `json:"-"`
 }
+
+// Importing reports a build whose import has not finished: one is running, or
+// a Core died in the middle of it.
+func (b *PackBuild) Importing() bool { return b.ImportVersionID != "" && !b.ModrinthPublished }
 
 // ModrinthMembership is the panel's cached view of one user's place in a
 // Modrinth project's team. State: "member", "none" or "token_invalid".

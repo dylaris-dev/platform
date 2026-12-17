@@ -28,9 +28,13 @@ func applyModrinthImportSchema(db *sql.DB) error {
 		`ALTER TABLE modrinth_memberships ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ`,
 		// One Modrinth project is one pack: team members share it.
 		`CREATE UNIQUE INDEX IF NOT EXISTS packs_modrinth_project_unique ON packs(modrinth_project_id) WHERE modrinth_project_id <> ''`,
-		// A publish in progress (ClaimPackBuildPublish). Not in buildCols, so the
-		// full-row UpdatePackBuild never touches it.
+		// A publish in progress (ClaimPackBuildPublish). The full-row
+		// UpdatePackBuild never touches it.
 		`ALTER TABLE pack_builds ADD COLUMN IF NOT EXISTS publish_claimed_at TIMESTAMPTZ`,
+		// The Modrinth version an import created the build for. Builds imported
+		// before this column keep '' and are known by modrinth_version_id.
+		`ALTER TABLE pack_builds ADD COLUMN IF NOT EXISTS import_version_id VARCHAR(64) NOT NULL DEFAULT ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS pack_builds_import_version_unique ON pack_builds(pack_id, import_version_id) WHERE import_version_id <> ''`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			return fmt.Errorf("modrinth import schema: %w", err)

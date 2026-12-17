@@ -311,20 +311,28 @@ func compatGet(ctx context.Context, rawURL string, out interface{}) error {
 const compatSearchChunkSize = 60
 
 // searchProjectIDs returns which of the given project ids have at least one
-// version matching mc + loader. An empty mc or loader drops that facet, which
-// is how the baseline ("is this project searchable at all") query is made.
-func searchProjectIDs(ctx context.Context, ids []string, mc, loader string) (map[string]bool, error) {
+// version matching any of the game versions and any of the loaders. An empty
+// list drops that facet, which is how the baseline ("is this project
+// searchable at all") query is made.
+func searchProjectIDs(ctx context.Context, ids, games, loaders []string) (map[string]bool, error) {
 	facets := [][]string{}
 	group := make([]string, 0, len(ids))
 	for _, id := range ids {
 		group = append(group, "project_id:"+id)
 	}
 	facets = append(facets, group)
-	if mc != "" {
-		facets = append(facets, []string{"versions:" + mc})
-	}
-	if loader != "" {
-		facets = append(facets, []string{"categories:" + loader})
+	for _, f := range []struct {
+		name   string
+		values []string
+	}{{"versions:", games}, {"categories:", loaders}} {
+		if len(f.values) == 0 {
+			continue
+		}
+		group := make([]string, 0, len(f.values))
+		for _, v := range f.values {
+			group = append(group, f.name+v)
+		}
+		facets = append(facets, group)
 	}
 	raw, err := json.Marshal(facets)
 	if err != nil {
@@ -347,6 +355,32 @@ func searchProjectIDs(ctx context.Context, ids []string, mc, loader string) (map
 		found[h.ProjectID] = true
 	}
 	return found, nil
+}
+
+// acceptedFor widens a target to everything an install there accepts, by the
+// rules of ModVersionFits: Quilt loads Fabric mods, Paper runs Spigot plugins
+// of the same Minecraft line, a proxy's plugins name no Minecraft version. The
+// matrix must not call content missing that an install would find.
+func acceptedFor(mc, loader string, releases []string) (games, loaders []string) {
+	if loader == "" {
+		return []string{mc}, nil
+	}
+	loaders = modLoadersFor[loader]
+	if len(loaders) == 0 {
+		loaders = []string{loader}
+	}
+	if IsProxyLoader(loader) {
+		return nil, loaders
+	}
+	games = []string{mc}
+	if isPluginLoader(loader) {
+		for _, r := range releases {
+			if r != mc && minecraftLine(r) == minecraftLine(mc) {
+				games = append(games, r)
+			}
+		}
+	}
+	return games, loaders
 }
 
 // FetchGameVersions returns Modrinth's game version tag list, newest first.
@@ -412,12 +446,7 @@ type ModrinthProjectMeta struct {
 // bucket. "unsupported" on one side makes the mod single-sided; anything else
 // counts as needed on both, which is the safe reading: treating a mod as
 // single-sided when it is not would downgrade a breaking miss from red to
-// orange.
-//
-// Not to be confused with sideFromEnv (mrpack_manifest.go), which inverts an
-// mrpack manifest env block and deliberately insists on the exact
-// required/unsupported pair envForSide writes. This one reads a live project
-// declaration, where "optional" is common and still means the side is served.
+// orange. sideFromEnv reads a .mrpack manifest's env block by the same rule.
 func SideFromModrinth(clientSide, serverSide string) string {
 	client := clientSide != "unsupported"
 	server := serverSide != "unsupported"
@@ -443,9 +472,10 @@ type AvailabilityCache interface {
 const compatCacheTTL = 6 * time.Hour
 
 // availabilityKey caches per (project, version, loader) rather than per
-// request, so two packs that share a popular mod share the answer.
+// request, so two packs that share a popular mod share the answer. The 2 marks
+// answers by the rules of acceptedFor; older ones matched a single loader tag.
 func availabilityKey(projectID, mc, loader string) string {
-	return "dylaris:modcompat:" + projectID + ":" + mc + ":" + loader
+	return "dylaris:modcompat2:" + projectID + ":" + mc + ":" + loader
 }
 
 // --- Matrix ----------------------------------------------------------------
@@ -457,7 +487,10 @@ type CompatRequest struct {
 	Current string
 	Mode    string
 	Targets []string
-	Cache   AvailabilityCache
+	// Releases is Modrinth's full release list; a plugin server accepts every
+	// release of the target's line. Without it only the exact target counts.
+	Releases []string
+	Cache    AvailabilityCache
 }
 
 // BuildMatrix answers availability for every item across every target version.
@@ -504,7 +537,7 @@ func BuildMatrix(ctx context.Context, req CompatRequest) (*CompatMatrix, error) 
 	// check.
 	searchable := map[string]bool{}
 	for _, chunk := range chunkStrings(ids, compatSearchChunkSize) {
-		found, err := searchProjectIDs(ctx, chunk, "", "")
+		found, err := searchProjectIDs(ctx, chunk, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("modrinth baseline search: %w", err)
 		}
@@ -517,12 +550,12 @@ func BuildMatrix(ctx context.Context, req CompatRequest) (*CompatMatrix, error) 
 	lineOrder := []string{}
 
 	for _, mc := range req.Targets {
-		avail, err := availabilityFor(ctx, req.Cache, uniqueProjectIDs(modItems), mc, req.Loader)
+		avail, err := availabilityFor(ctx, req.Cache, uniqueProjectIDs(modItems), mc, req.Loader, req.Releases)
 		if err != nil {
 			return nil, err
 		}
 		if len(universalItems) > 0 {
-			universal, err := availabilityFor(ctx, req.Cache, uniqueProjectIDs(universalItems), mc, "")
+			universal, err := availabilityFor(ctx, req.Cache, uniqueProjectIDs(universalItems), mc, "", nil)
 			if err != nil {
 				return nil, err
 			}
@@ -602,7 +635,7 @@ func buildVersionRow(mc string, items []CompatItem, avail, searchable map[string
 
 // availabilityFor resolves project availability for one target version, reading
 // what the cache already knows and searching only for the rest.
-func availabilityFor(ctx context.Context, cache AvailabilityCache, ids []string, mc, loader string) (map[string]bool, error) {
+func availabilityFor(ctx context.Context, cache AvailabilityCache, ids []string, mc, loader string, releases []string) (map[string]bool, error) {
 	avail := make(map[string]bool, len(ids))
 	unknown := ids
 
@@ -617,9 +650,10 @@ func availabilityFor(ctx context.Context, cache AvailabilityCache, ids []string,
 		return avail, nil
 	}
 
+	games, loaders := acceptedFor(mc, loader, releases)
 	fresh := map[string]string{}
 	for _, chunk := range chunkStrings(unknown, compatSearchChunkSize) {
-		found, err := searchProjectIDs(ctx, chunk, mc, loader)
+		found, err := searchProjectIDs(ctx, chunk, games, loaders)
 		if err != nil {
 			return nil, fmt.Errorf("modrinth search (%s/%s): %w", mc, loader, err)
 		}

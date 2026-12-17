@@ -93,6 +93,17 @@ func (h *PacksHandler) syncModrinthPacks(ctx context.Context) {
 			return
 		}
 		pack := &packs[i]
+		builds, err := h.d.Store.ListPackBuilds(pack.ID)
+		if err != nil {
+			continue
+		}
+		for j := range builds {
+			if importStale(&builds[j]) {
+				if err := h.dropStaleImport(pack, &builds[j]); err != nil {
+					log.Printf("modrinth sync: pack %d: unfinished import %d not removed: %v", pack.ID, builds[j].ID, err)
+				}
+			}
+		}
 		pat, _, err := h.pat.LoadPAT(pack.OwnerID)
 		if err != nil {
 			continue // owner disconnected Modrinth: nothing to sync with
@@ -103,24 +114,15 @@ func (h *PacksHandler) syncModrinthPacks(ctx context.Context) {
 			log.Printf("modrinth sync: pack %d: versions: %v", pack.ID, err)
 			continue
 		}
-		builds, err := h.d.Store.ListPackBuilds(pack.ID)
-		if err != nil {
-			continue
-		}
-		names := map[string]bool{}
-		for _, b := range builds {
-			names[b.VersionString] = true
-		}
 		todo := newModrinthVersions(versions, builds)
-		if len(todo) > modrinthSyncPerPack {
-			todo = todo[:modrinthSyncPerPack]
-		}
-		for j := range todo {
-			res, ierr := h.importVersion(ctx, prov, pack, &todo[j], names)
+		// Only imports count: versions that can never import are tried again on
+		// every pass and would otherwise use up all of its slots.
+		for j, imported := 0, 0; j < len(todo) && imported < modrinthSyncPerPack; j++ {
+			res, ierr := h.importVersion(ctx, prov, pack, &todo[j])
 			if ierr != nil {
 				log.Printf("modrinth sync: pack %d version %s: %s", pack.ID, todo[j].VersionNumber, ierr.msg)
-				// 422 is the version itself (no .mrpack, unreadable, an unusable
-				// path) and fails the same way on every pass; stopping there
+				// 422 is the version itself (no .mrpack, unreadable, over the
+				// size limit) and fails the same way on every pass; stopping there
 				// would hold back every newer version for good. Anything else
 				// may pass next time, so later versions wait to keep their order.
 				if ierr.status == http.StatusUnprocessableEntity {
@@ -128,8 +130,11 @@ func (h *PacksHandler) syncModrinthPacks(ctx context.Context) {
 				}
 				break
 			}
-			names[todo[j].VersionNumber] = true
+			imported++
 			log.Printf("modrinth sync: pack %d imported %s as build %d", pack.ID, todo[j].VersionNumber, res.BuildID)
+			for _, warning := range res.Warnings {
+				log.Printf("modrinth sync: pack %d build %d: %s", pack.ID, res.BuildID, warning)
+			}
 			if h.d.Events != nil {
 				h.d.Events.Publish(ctx, "pack_builds.changed", map[string]interface{}{"packId": pack.ID, "ownerId": pack.OwnerID})
 			}

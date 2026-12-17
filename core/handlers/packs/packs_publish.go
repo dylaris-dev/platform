@@ -1,6 +1,7 @@
 package packs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -76,6 +77,28 @@ func (h *PacksHandler) createModrinthProject(r *http.Request, mc *services.Modri
 		IsDraft:     pack.ModrinthVisibility == "listed",
 		Categories:  []string{},
 	})
+}
+
+// publishFinish bounds what follows the render. Below the publish claim's 15
+// minutes, so nobody else can take the claim over meanwhile.
+const publishFinish = 10 * time.Minute
+
+// uploadedVersion is the version of a project that holds exactly this .mrpack,
+// or nil.
+func uploadedVersion(ctx context.Context, mc *services.ModrinthClient, projectID string, mrpack []byte) (*services.ModrinthProjectVersion, error) {
+	versions, err := mc.ProjectVersions(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha1hex(mrpack)
+	for i := range versions {
+		for _, f := range versions[i].Files {
+			if strings.EqualFold(f.Hashes["sha1"], sum) {
+				return &versions[i], nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // PublishModrinth POST /api/packs/{id}/builds/{buildId}/publish - publishes a
@@ -169,7 +192,8 @@ func (h *PacksHandler) PublishModrinth(w http.ResponseWriter, r *http.Request) {
 	// render+persist fresh when there is no stored artifact yet.
 	build.Channel = channel
 	var mrpack []byte
-	if build.Frozen && build.MrpackStorageKey != "" {
+	again := build.Frozen && build.MrpackStorageKey != ""
+	if again {
 		prov, perr := h.d.CoreStorage.BuildModpackProvider()
 		if perr != nil || prov == nil {
 			httpx.SendJSONError(w, "Modpack storage misconfigured; cannot read frozen build", http.StatusInternalServerError)
@@ -188,9 +212,24 @@ func (h *PacksHandler) PublishModrinth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// From here on Modrinth is changed, and what it answers has to be recorded
+	// even when the browser is gone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), publishFinish)
+	defer cancel()
+	r = r.WithContext(ctx)
+
 	mc := services.NewModrinthClient(pat)
 
 	projectID := pack.ModrinthProjectID
+	var uploaded *services.ModrinthProjectVersion
+	if again && projectID != "" {
+		// An earlier attempt may have got through without being recorded.
+		uploaded, err = uploadedVersion(ctx, mc, projectID, mrpack)
+		if err != nil {
+			httpx.SendJSONError(w, "Could not check whether Modrinth already has this build: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+	}
 	if projectID == "" {
 		created, err := h.createModrinthProject(r, mc, pack)
 		if err != nil {
@@ -220,29 +259,44 @@ func (h *PacksHandler) PublishModrinth(w http.ResponseWriter, r *http.Request) {
 	}
 	status := "listed"
 	filename := fmt.Sprintf("%s-%s.mrpack", pack.InternalSlug, build.VersionString)
-	created, err := mc.UploadVersion(r.Context(), services.CreateVersionRequest{
-		Name:          build.VersionString,
-		VersionNumber: build.VersionString,
-		Changelog:     build.Changelog,
-		Dependencies:  []string{},
-		GameVersions:  []string{build.Minecraft},
-		VersionType:   versionType,
-		Loaders:       []string{modrinthLoaderName(build.Loader)},
-		Featured:      channel == models.ChannelRelease,
-		Status:        status,
-		ProjectID:     projectID,
-	}, mrpack, filename)
-	if err != nil {
-		httpx.SendJSONError(w, "Modrinth upload failed: "+err.Error(), http.StatusBadGateway)
-		return
+	versionID := ""
+	if uploaded == nil {
+		created, err := mc.UploadVersion(r.Context(), services.CreateVersionRequest{
+			Name:          build.VersionString,
+			VersionNumber: build.VersionString,
+			Changelog:     build.Changelog,
+			Dependencies:  []string{},
+			GameVersions:  []string{build.Minecraft},
+			VersionType:   versionType,
+			Loaders:       []string{modrinthLoaderName(build.Loader)},
+			Featured:      channel == models.ChannelRelease,
+			Status:        status,
+			ProjectID:     projectID,
+		}, mrpack, filename)
+		if err == nil {
+			versionID = created.ID
+		} else if uploaded, _ = uploadedVersion(ctx, mc, projectID, mrpack); uploaded == nil {
+			httpx.SendJSONError(w, "Modrinth upload failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+	}
+	if uploaded != nil {
+		// Modrinth took it, only its answer was lost. It keeps the type that
+		// attempt gave it.
+		versionID = uploaded.ID
+		channel = models.ChannelBeta
+		if uploaded.VersionType == "release" {
+			channel = models.ChannelRelease
+		}
+		build.Channel = channel
 	}
 
 	now := time.Now().UTC()
-	build.ModrinthVersionID = created.ID
+	build.ModrinthVersionID = versionID
 	build.ModrinthPublished = true
 	build.PublishedAt = &now
 	if err := h.d.Store.UpdatePackBuild(build); err != nil {
-		httpx.SendJSONError(w, "Published "+created.ID+" but local stamp failed: "+err.Error(), http.StatusInternalServerError)
+		httpx.SendJSONError(w, "Published "+versionID+" but local stamp failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -251,10 +305,10 @@ func (h *PacksHandler) PublishModrinth(w http.ResponseWriter, r *http.Request) {
 	message := "Published as " + username + "/" + pack.InternalSlug + " (" + channel + ")"
 	page, err := mc.GetProjectPage(r.Context(), projectID)
 	if err == nil {
-		err = setUploadedVersionEnvironment(r.Context(), mc, page.Versions, created.ID)
+		err = setUploadedVersionEnvironment(r.Context(), mc, page.Versions, versionID)
 	}
 	if err != nil {
-		log.Printf("packs: environment of modrinth version %s not set: %v", created.ID, err)
+		log.Printf("packs: environment of modrinth version %s not set: %v", versionID, err)
 		message += ". Set its environment on the pack's Modrinth page."
 	}
 
@@ -263,7 +317,7 @@ func (h *PacksHandler) PublishModrinth(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(publishModrinthResponse{
 		Success:           true,
 		ModrinthProjectID: projectID,
-		ModrinthVersionID: created.ID,
+		ModrinthVersionID: versionID,
 		Message:           message,
 		Warnings:          warnPaths,
 	})

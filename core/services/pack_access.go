@@ -40,6 +40,8 @@ const (
 	MembershipLapsed  = "token_invalid"
 )
 
+var errMembershipUnknown = errors.New("the Modrinth team membership could not be checked")
+
 // PATLoader loads and decrypts a user's Modrinth PAT.
 type PATLoader interface {
 	LoadPAT(userID string) (pat string, username string, err error)
@@ -57,7 +59,8 @@ func LapsedReadable(m *models.ModrinthMembership) bool {
 
 // MembershipFor returns the user's current membership in the project,
 // refreshing it from Modrinth when the cached answer is older than 5 minutes.
-// nil means "no access and nothing known".
+// nil means "no access and nothing known": Modrinth or the database did not
+// answer, which is not a "no" (that is state none).
 func MembershipFor(ctx context.Context, st store.Store, pats PATLoader, userID, projectID string) *models.ModrinthMembership {
 	cached, err := st.GetModrinthMembership(userID, projectID)
 	if err != nil {
@@ -140,7 +143,8 @@ func AskModrinthMembership(ctx context.Context, pats PATLoader, userID, projectI
 // the pack handlers (background alerts, server installs). A pack bound to a
 // Modrinth project follows its team; an unbound one is its creator's.
 // verified=true demands a live membership; false also accepts a lapsed token
-// within its grace (read access).
+// within its grace (read access). An error means nobody could tell: refuse the
+// request, but do not take it as lost access.
 func PackReachableBy(ctx context.Context, st store.Store, p *models.Pack, userID string, verified bool) (bool, error) {
 	if p == nil || userID == "" {
 		return false, nil
@@ -150,7 +154,7 @@ func PackReachableBy(ctx context.Context, st store.Store, p *models.Pack, userID
 	}
 	m := MembershipFor(ctx, st, packPATs, userID, p.ModrinthProjectID)
 	if m == nil {
-		return false, nil
+		return false, errMembershipUnknown
 	}
 	if m.State == MembershipMember {
 		return true, nil

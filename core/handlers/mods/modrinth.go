@@ -113,7 +113,11 @@ func (h *ModrinthHandler) proxyRequest(ctx context.Context, ttl time.Duration, m
 	// Bounded: a bulk version-files answer for a large server is a few MB, and
 	// an unbounded read would let one upstream reply take as much memory as it
 	// liked. Over the cap is an error, not a truncated (invalid) JSON body.
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, modrinthMaxBody+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modrinthMaxBody+1))
+	if err != nil {
+		httpx.SendJSONError(w, "Modrinth's answer was cut off: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	if len(body) > modrinthMaxBody {
 		httpx.SendJSONError(w, "Modrinth response too large", http.StatusBadGateway)
 		return

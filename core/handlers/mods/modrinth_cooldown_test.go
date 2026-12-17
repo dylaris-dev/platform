@@ -70,3 +70,32 @@ func TestModrinthProxyBacksOffOn429(t *testing.T) {
 		t.Errorf("after the cooldown = %d; the 429 must not have been cached", rec.Code)
 	}
 }
+
+// A body cut off mid-read is not an answer: it was sent as 200 and cached, so
+// every user got the broken JSON until the entry expired.
+func TestModrinthProxyRefusesATruncatedBody(t *testing.T) {
+	var cut atomic.Bool
+	cut.Store(true)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cut.Load() {
+			w.Header().Set("Content-Length", "100")
+			w.Write([]byte(`[{"id":`))
+			return
+		}
+		w.Write([]byte(`[]`))
+	}))
+	defer up.Close()
+	mr := miniredis.RunT(t)
+	h := NewModrinthHandler(Deps{Cache: services.NewCache(redis.NewClient(&redis.Options{Addr: mr.Addr()}))})
+	rec := httptest.NewRecorder()
+	h.proxyJSON(context.Background(), time.Minute, up.URL+"/x", rec)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("truncated answer = %d %q, want 502", rec.Code, rec.Body)
+	}
+	cut.Store(false)
+	rec = httptest.NewRecorder()
+	h.proxyJSON(context.Background(), time.Minute, up.URL+"/x", rec)
+	if rec.Code != 200 || rec.Body.String() != "[]" {
+		t.Errorf("retry = %d %q, want the full answer, not a cached fragment", rec.Code, rec.Body)
+	}
+}

@@ -1224,7 +1224,11 @@ type Store interface {
 	ListBuildContentStorageKeys(buildID int) ([]string, error)
 	ListOwnerContentStorageKeys(ownerID string) ([]string, error)
 	AttachModversionToBuild(buildID, modversionID int, side string) (int, error)
-	DetachFromBuild(buildID, modversionID int) error
+	// DetachFromBuild also drops the modversion once no build holds it, and
+	// then returns its storage key ("" when the row stays or stored nothing).
+	DetachFromBuild(buildID, modversionID int) (storageKey string, err error)
+	// DeleteUnusedModversion drops a modversion no build holds.
+	DeleteUnusedModversion(id int) error
 	IsModversionInBuild(buildID, modversionID int) (bool, error)
 	ListBuildContent(buildID int) ([]models.BuildContentEntry, error)
 	ListModversionsDueForCheck(before time.Time) ([]ModversionCheckRow, error)

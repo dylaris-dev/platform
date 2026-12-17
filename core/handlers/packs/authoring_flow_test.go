@@ -200,7 +200,10 @@ type deleteContentRightsStore struct {
 func (s *deleteContentRightsStore) GetModrinthMembership(string, string) (*models.ModrinthMembership, error) {
 	return s.membership, nil
 }
-func (s *deleteContentRightsStore) DetachFromBuild(int, int) error { s.detached = true; return nil }
+func (s *deleteContentRightsStore) DetachFromBuild(int, int) (string, error) {
+	s.detached = true
+	return "", nil
+}
 
 // Removing content needs Modrinth's "delete version" right, as deleting did
 // with the old invite's delete right; uploading alone is not enough.

@@ -57,7 +57,7 @@ func (h *PacksHandler) BuildCompat(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "Unsupported target loader", 400)
 		return
 	}
-	targets, err := modcompat.ResolveTargets(r.Context(), build.Minecraft, mode, specific)
+	targets, _, err := modcompat.ResolveTargets(r.Context(), build.Minecraft, mode, specific)
 	if err != nil {
 		httpx.SendJSONError(w, "Could not read the Minecraft version list from Modrinth: "+err.Error(), http.StatusBadGateway)
 		return

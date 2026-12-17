@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { listModrinthPackVersions, importModrinthPackVersion, type Pack } from '@/lib/api/packs';
+import { listModrinthPackVersions, importModrinthPackVersion, type ImportVersionResult, type ModrinthImportVersion, type Pack } from '@/lib/api/packs';
 
 // Opening a pack bound to Modrinth imports versions published since its newest
 // one, at most every 10 minutes per pack and 5 versions per visit. Core does
@@ -21,6 +21,29 @@ function due(packId: number): boolean {
     return true;
 }
 
+/** Imports up to PER_VISIT of the given versions, oldest first. */
+export async function importFresh(
+    fresh: ModrinthImportVersion[],
+    importOne: (id: string) => Promise<ImportVersionResult>,
+    stopped: () => boolean,
+    onProgress: (done: number, total: number) => void,
+): Promise<{ imported: number; problem?: string }> {
+    let imported = 0;
+    let problem: string | undefined;
+    for (const v of fresh) {
+        if (stopped() || imported >= PER_VISIT) break;
+        onProgress(imported, Math.min(fresh.length, PER_VISIT));
+        const r = await importOne(v.id);
+        if (r.success) { imported++; continue; }
+        if (r.status === 409) break; // a teammate or Core's own sync is importing it
+        problem ??= `${v.versionNumber}: ${r.message || 'import failed'}`;
+        // 422 is the version itself and fails every time; waiting for it would
+        // hold back every newer one for good.
+        if (r.status !== 422) break;
+    }
+    return { imported, problem };
+}
+
 export function useModrinthAutoSync(pack: Pack | null, enabled: boolean, onImported: () => void): AutoSyncState {
     const [state, setState] = useState<AutoSyncState>({ phase: 'idle' });
     const packId = pack?.id ?? 0;
@@ -32,18 +55,12 @@ export function useModrinthAutoSync(pack: Pack | null, enabled: boolean, onImpor
         (async () => {
             const res = await listModrinthPackVersions(packId);
             if (stop || !res.success || !res.versions) return; // quiet: the manual sync reports errors
-            const fresh = res.versions.filter(v => v.new && !v.buildId).sort((a, b) => a.datePublished.localeCompare(b.datePublished)).slice(0, PER_VISIT);
+            const fresh = res.versions.filter(v => v.new && !v.buildId).sort((a, b) => a.datePublished.localeCompare(b.datePublished));
             if (!fresh.length) return;
-            let imported = 0;
-            for (const v of fresh) {
-                if (stop) return;
-                setState({ phase: 'running', done: imported, total: fresh.length });
-                const r = await importModrinthPackVersion(packId, v.id);
-                if (!r.success) { if (!stop) setState({ phase: 'failed', message: `${v.versionNumber}: ${r.message || 'import failed'}` }); break; }
-                imported++;
-            }
+            const { imported, problem } = await importFresh(fresh, id => importModrinthPackVersion(packId, id), () => stop, (done, total) => setState({ phase: 'running', done, total }));
             if (stop) return;
-            if (imported) { onImported(); setState(prev => prev.phase === 'failed' ? prev : { phase: 'done', imported }); }
+            if (imported) onImported();
+            setState(problem ? { phase: 'failed', message: problem } : imported ? { phase: 'done', imported } : { phase: 'idle' });
         })();
         return () => { stop = true; };
     // onImported is a refresh callback; a new identity must not restart the sync.

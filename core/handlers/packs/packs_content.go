@@ -225,7 +225,19 @@ func (h *PacksHandler) addModrinthVersion(ownerID string, b *models.PackBuild, v
 	if side == "" {
 		side = sideFromModrinthDefault()
 	}
-	_, err = h.d.Store.AttachModversionToBuild(b.ID, mvID, side)
+	return h.attachNew(b, mvID, side)
+}
+
+// attachNew puts a modversion created for build b into it. When that fails the
+// row goes again: no build holds it, so nothing would ever remove it, and its
+// storage key would keep the stored object alive.
+func (h *PacksHandler) attachNew(b *models.PackBuild, mvID int, side string) error {
+	_, err := h.d.Store.AttachModversionToBuild(b.ID, mvID, side)
+	if err != nil {
+		if derr := h.d.Store.DeleteUnusedModversion(mvID); derr != nil {
+			log.Printf("packs: modversion %d not attached and not removed: %v", mvID, derr)
+		}
+	}
 	return err
 }
 
@@ -440,7 +452,8 @@ func (h *PacksHandler) UploadContent(w http.ResponseWriter, r *http.Request) {
 		// Linked: the row is a reference now, so the stored upload goes.
 		h.deleteIfUnreferenced(context.WithoutCancel(r.Context()), prov, key)
 	}
-	if _, err := h.d.Store.AttachModversionToBuild(b.ID, mvID, side); err != nil {
+	if err := h.attachNew(b, mvID, side); err != nil {
+		h.deleteIfUnreferenced(context.WithoutCancel(r.Context()), prov, key)
 		httpx.SendJSONError(w, "Failed to attach", http.StatusInternalServerError)
 		return
 	}
@@ -457,9 +470,13 @@ func (h *PacksHandler) RemoveContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mvID, _ := strconv.Atoi(mux.Vars(r)["modversionId"])
-	if err := h.d.Store.DetachFromBuild(b.ID, mvID); err != nil {
+	key, err := h.d.Store.DetachFromBuild(b.ID, mvID)
+	if err != nil {
 		httpx.SendJSONError(w, "Failed to remove", http.StatusInternalServerError)
 		return
+	}
+	if key != "" {
+		h.d.CoreStorage.DropPackDirs([]string{key})
 	}
 	publishPackEvent(r, h.d, "pack_content.changed", b.PackID, map[string]interface{}{"buildId": b.ID})
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})

@@ -4,6 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -92,5 +96,92 @@ func TestDownloadAllowedRefusesOtherHosts(t *testing.T) {
 		if _, err := DownloadAllowed(context.Background(), u, 10); err == nil || !strings.Contains(err.Error(), "not allowed") {
 			t.Errorf("%s: err = %v, want refusal before any request", u, err)
 		}
+	}
+}
+
+// A file is either gone for good, which a retry cannot change, or the host did
+// not deliver it this time. The import skips the first and gives up on the second.
+func TestDownloadAllowedTellsGoneFromUnavailable(t *testing.T) {
+	old := importHTTP.Transport
+	t.Cleanup(func() { importHTTP.Transport = old })
+	for _, tc := range []struct {
+		name  string
+		code  int
+		body  string
+		to    string
+		err   error
+		final bool
+	}{
+		{"not found", 404, "", "", nil, true},
+		{"gone", 410, "", "", nil, true},
+		{"over the cap", 200, "more than ten bytes", "", nil, true},
+		{"redirect off the allowlist", 302, "", "https://example.com/x", nil, true},
+		{"server error", 503, "", "", nil, false},
+		{"rate limited", 429, "", "", nil, false},
+		{"network error", 0, "", "", errors.New("connection reset"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			importHTTP.Transport = publishingContractTransport(func(r *http.Request) (*http.Response, error) {
+				if tc.err != nil {
+					return nil, tc.err
+				}
+				h := http.Header{}
+				if tc.to != "" {
+					h.Set("Location", tc.to)
+				}
+				return &http.Response{StatusCode: tc.code, Header: h, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+			})
+			_, err := DownloadAllowed(context.Background(), "https://github.com/x", 10)
+			if err == nil || errors.Is(err, ErrDownloadRefused) != tc.final {
+				t.Fatalf("err = %v, want refused=%v", err, tc.final)
+			}
+		})
+	}
+	if _, err := DownloadAllowed(context.Background(), "https://example.com/x", 10); !errors.Is(err, ErrDownloadRefused) {
+		t.Errorf("a host off the allowlist: %v, want ErrDownloadRefused", err)
+	}
+}
+
+// overrides/ goes over files[], and client-/server-overrides/ over both. Each
+// path must come out once per side, or no later render accepts the build.
+func TestParseMrpackFullResolvesOverlappingLayers(t *testing.T) {
+	files := `{"dependencies":{"minecraft":"1.20.1"},"files":[
+	 {"path":"mods/a.jar","downloads":["https://github.com/x/a.jar"]},
+	 {"path":"mods/b.jar","downloads":["https://github.com/x/b.jar"]}]}`
+	for _, tc := range []struct {
+		name string
+		zip  map[string]string
+		want map[string]string // "path side" -> content ("" for a files[] entry)
+	}{
+		{"no overlap", map[string]string{"overrides/c": "o"},
+			map[string]string{"mods/a.jar both": "", "mods/b.jar both": "", "c both": "o"}},
+		{"server over both", map[string]string{"overrides/c": "o", "server-overrides/c": "s"},
+			map[string]string{"mods/a.jar both": "", "mods/b.jar both": "", "c client": "o", "c server": "s"}},
+		{"client over both", map[string]string{"overrides/c": "o", "client-overrides/c": "c"},
+			map[string]string{"mods/a.jar both": "", "mods/b.jar both": "", "c server": "o", "c client": "c"}},
+		{"both sides hide the shared one", map[string]string{"overrides/c": "o", "client-overrides/c": "c", "server-overrides/c": "s"},
+			map[string]string{"mods/a.jar both": "", "mods/b.jar both": "", "c client": "c", "c server": "s"}},
+		{"override replaces a file", map[string]string{"overrides/mods/a.jar": "o", "server-overrides/mods/b.jar": "s"},
+			map[string]string{"mods/a.jar both": "o", "mods/b.jar client": "", "mods/b.jar server": "s"}},
+		{"case differs", map[string]string{"overrides/Config/x": "o", "server-overrides/config/x": "s"},
+			map[string]string{"mods/a.jar both": "", "mods/b.jar both": "", "Config/x client": "o", "config/x server": "s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.zip["modrinth.index.json"] = files
+			p, err := ParseMrpackFull(mrpackBytes(t, tc.zip))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, f := range p.Files {
+				got[f.Path+" "+f.Side] = ""
+			}
+			for _, o := range p.Overrides {
+				got[o.Path+" "+o.Side] = string(o.Data)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -254,7 +255,7 @@ func (h *PacksHandler) writeMrpackZip(ctx context.Context, zw *zip.Writer, pack 
 			continue // already a files[] reference
 		}
 		if prov == nil {
-			continue // no storage configured; skip embedding
+			return fmt.Errorf("the modpack storage holding %s is not available (Settings -> Modpacks)", e.TargetPath)
 		}
 		if err := h.overrideEntriesFromStoredZip(ctx, zw, prov, e, &total, seen); err != nil {
 			return err
@@ -281,7 +282,13 @@ func (h *PacksHandler) renderMrpack(ctx context.Context, pack *models.Pack, buil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	prov, _ := h.d.CoreStorage.BuildModpackProvider()
+	// A pack of Modrinth references only needs no storage; any other fails on
+	// the first entry it would have to leave out.
+	prov, err := h.d.CoreStorage.BuildModpackProvider()
+	if err != nil {
+		log.Printf("packs: modpack storage for the .mrpack of build %d: %v", build.ID, err)
+		prov = nil
+	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	if err := h.writeMrpackZip(ctx, zw, pack, build, content, prov); err != nil {

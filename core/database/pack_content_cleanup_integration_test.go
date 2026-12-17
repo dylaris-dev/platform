@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"dylaris-core/models"
 	"dylaris-core/store"
 )
 
@@ -123,4 +124,109 @@ func TestIntegrationPackBuildPublishClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim(false, "a published build")
+}
+
+// Content taken out of a build kept its row, and with it the stored object.
+func TestIntegrationDetachDropsContentNoBuildHolds(t *testing.T) {
+	db := freshSchemaDB(t)
+	st := store.NewPostgresStore(db)
+	var owner string
+	if err := db.QueryRow(`INSERT INTO users (username, password, role) VALUES ('detach-owner', 'x', 'user') RETURNING id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	ins := func(q string, args ...any) (id int) {
+		t.Helper()
+		if err := db.QueryRow(q, args...).Scan(&id); err != nil {
+			t.Fatalf("seed %q: %v", q, err)
+		}
+		return id
+	}
+	pack := ins(`INSERT INTO packs (owner_id, internal_name, internal_slug) VALUES ($1, 'P', 'p') RETURNING id`, owner)
+	b1 := ins(`INSERT INTO pack_builds (pack_id, version_string) VALUES ($1, '1') RETURNING id`, pack)
+	b2 := ins(`INSERT INTO pack_builds (pack_id, version_string) VALUES ($1, '2') RETURNING id`, pack)
+	mod := ins(`INSERT INTO mods (owner_id, slug) VALUES ($1, 'm') RETURNING id`, owner)
+	shared := ins(`INSERT INTO modversions (mod_id, storage_key) VALUES ($1, 'shared') RETURNING id`, mod)
+	loose := ins(`INSERT INTO modversions (mod_id) VALUES ($1) RETURNING id`, mod)
+	for _, b := range []int{b1, b2} {
+		if _, err := st.AttachModversionToBuild(b, shared, "both"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(id int) (ok bool) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM modversions WHERE id=$1)`, id).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if key, err := st.DetachFromBuild(b1, shared); err != nil || key != "" || !exists(shared) {
+		t.Fatalf("while another build holds it: key %q, err %v, row there %v", key, err, exists(shared))
+	}
+	// Not in that build: somebody else's id must not be deletable through it.
+	if key, err := st.DetachFromBuild(b1, loose); err != nil || key != "" || !exists(loose) {
+		t.Fatalf("an id from elsewhere: key %q, err %v, row there %v", key, err, exists(loose))
+	}
+	if err := st.DeleteUnusedModversion(shared); err != nil || !exists(shared) {
+		t.Fatalf("a modversion in use was deleted (err %v)", err)
+	}
+	if key, err := st.DetachFromBuild(b2, shared); err != nil || key != "shared" || exists(shared) {
+		t.Fatalf("out of its last build: key %q, err %v, row there %v", key, err, exists(shared))
+	}
+	if err := st.DeleteUnusedModversion(loose); err != nil || exists(loose) {
+		t.Fatalf("an unused modversion stays (err %v)", err)
+	}
+}
+
+// Two imports of one Modrinth version must not both get a build.
+func TestIntegrationOneBuildPerImportedVersion(t *testing.T) {
+	db := freshSchemaDB(t)
+	st := store.NewPostgresStore(db)
+	var owner string
+	if err := db.QueryRow(`INSERT INTO users (username, password, role) VALUES ('import-owner', 'x', 'user') RETURNING id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	var packs [2]int
+	for i, slug := range []string{"a", "b"} {
+		if err := db.QueryRow(`INSERT INTO packs (owner_id, internal_name, internal_slug) VALUES ($1, 'P', $2) RETURNING id`, owner, slug).Scan(&packs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(pack int, name, version string) (int, error) {
+		return st.CreatePackBuild(&models.PackBuild{PackID: pack, VersionString: name, ImportVersionID: version})
+	}
+	id, err := create(packs[0], "1.0", "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(packs[0], "1.0 (v1)", "v1"); err == nil {
+		t.Error("a second build for the same version was accepted")
+	}
+	for _, ok := range []struct {
+		pack          int
+		name, version string
+	}{{packs[1], "1.0", "v1"}, {packs[0], "2.0", "v2"}, {packs[0], "own", ""}, {packs[0], "own 2", ""}} {
+		if _, err := create(ok.pack, ok.name, ok.version); err != nil {
+			t.Errorf("%+v refused: %v", ok, err)
+		}
+	}
+	b, err := st.GetPackBuild(id)
+	if err != nil || !b.Importing() || b.Publishing {
+		t.Fatalf("new import row = %+v, %v", b, err)
+	}
+	if _, err := st.ClaimPackBuildPublish(id); err != nil {
+		t.Fatal(err)
+	}
+	b.ModrinthPublished = true
+	if err := st.UpdatePackBuild(b); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = st.GetPackBuild(id); err != nil || b.Importing() || !b.Publishing || b.ImportVersionID != "v1" {
+		t.Fatalf("finished and claimed = %+v, %v", b, err)
+	}
+	if _, err := db.Exec(`UPDATE pack_builds SET publish_claimed_at = NOW() - interval '1 hour' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = st.GetPackBuild(id); err != nil || b.Publishing {
+		t.Fatalf("an expired claim still counts: %+v, %v", b, err)
+	}
 }

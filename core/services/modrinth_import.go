@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -135,26 +136,32 @@ var MrpackAllowedHosts = map[string]bool{
 	"release-assets.githubusercontent.com": true,
 }
 
+// ErrDownloadRefused marks a download that will fail the same way every time:
+// a host off the allowlist, a file that is gone, one over the size cap. Any
+// other DownloadAllowed error may pass on the next try.
+var ErrDownloadRefused = errors.New("download refused")
+
 var importHTTP = &http.Client{
 	Timeout: 5 * time.Minute,
 	// Every hop must stay on an allowed host: a redirect is just another URL a
 	// pack author chose.
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
-			return errors.New("too many redirects")
+			return fmt.Errorf("%w: too many redirects", ErrDownloadRefused)
 		}
 		if req.URL.Scheme != "https" || !MrpackAllowedHosts[strings.ToLower(req.URL.Hostname())] {
-			return fmt.Errorf("redirect to a host outside the allowlist: %s", req.URL.Hostname())
+			return fmt.Errorf("%w: redirect to a host outside the allowlist: %s", ErrDownloadRefused, req.URL.Hostname())
 		}
 		return nil
 	},
 }
 
 // DownloadAllowed fetches an https URL on an allowed host, at most max bytes.
+// An error a retry cannot change wraps ErrDownloadRefused.
 func DownloadAllowed(ctx context.Context, rawURL string, max int64) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" || !MrpackAllowedHosts[strings.ToLower(u.Hostname())] {
-		return nil, fmt.Errorf("download host not allowed: %s", rawURL)
+		return nil, fmt.Errorf("%w: host not allowed: %s", ErrDownloadRefused, rawURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -166,6 +173,9 @@ func DownloadAllowed(ctx context.Context, rawURL string, max int64) ([]byte, err
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, fmt.Errorf("%w: %s answered %d", ErrDownloadRefused, u.Hostname(), resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: status %d", u.Hostname(), resp.StatusCode)
 	}
@@ -174,7 +184,7 @@ func DownloadAllowed(ctx context.Context, rawURL string, max int64) ([]byte, err
 		return nil, err
 	}
 	if int64(len(data)) > max {
-		return nil, fmt.Errorf("download exceeds %d bytes", max)
+		return nil, fmt.Errorf("%w: larger than %d bytes", ErrDownloadRefused, max)
 	}
 	return data, nil
 }
@@ -215,7 +225,8 @@ const (
 	MaxImportOverrideTotal = 512 << 20 // all override files together
 )
 
-// ParseMrpackFull reads the manifest and every override file of a .mrpack.
+// ParseMrpackFull reads the manifest and every override file of a .mrpack,
+// each path once per side (resolveLayers).
 func ParseMrpackFull(data []byte) (*MrpackFull, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -305,7 +316,38 @@ func ParseMrpackFull(data []byte) (*MrpackFull, error) {
 	if !manifestFound {
 		return nil, errors.New("not a Modrinth pack: modrinth.index.json missing")
 	}
+	resolveLayers(out)
 	return out, nil
+}
+
+// resolveLayers keeps, per path and side, only what an install ends up with:
+// client-overrides/ and server-overrides/ go over overrides/, which goes over
+// files[]. An import stores every entry as its own row, and a render refuses
+// two rows for one path, so overlapping layers made a build nothing could
+// render. Paths compare without case, as the render compares them.
+func resolveLayers(p *MrpackFull) {
+	taken := map[string]uint8{}
+	// keep narrows side to what no higher layer holds yet; "" is nothing.
+	keep := func(name, side string) string {
+		mask := map[string]uint8{CompatSideClient: 1, CompatSideServer: 2, CompatSideBoth: 3}[side]
+		key := strings.ToLower(name)
+		left := mask &^ taken[key]
+		taken[key] |= mask
+		return [...]string{"", CompatSideClient, CompatSideServer, CompatSideBoth}[left]
+	}
+	// From the top layer down, and inside a layer the last entry wins.
+	for _, shared := range []bool{false, true} {
+		for i := len(p.Overrides) - 1; i >= 0; i-- {
+			if o := &p.Overrides[i]; (o.Side == CompatSideBoth) == shared {
+				o.Side = keep(o.Path, o.Side)
+			}
+		}
+	}
+	for i := len(p.Files) - 1; i >= 0; i-- {
+		p.Files[i].Side = keep(p.Files[i].Path, p.Files[i].Side)
+	}
+	p.Overrides = slices.DeleteFunc(p.Overrides, func(o MrpackOverride) bool { return o.Side == "" })
+	p.Files = slices.DeleteFunc(p.Files, func(f MrpackFile) bool { return f.Side == "" })
 }
 
 // MrpackLoader turns a manifest's dependencies into the build's loader name

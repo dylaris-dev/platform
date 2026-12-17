@@ -176,11 +176,12 @@ func JavaFit(ctx context.Context, root *ModrinthVersion, title, loader, mc strin
 	sort.Slice(older, func(i, j int) bool { return older[i].DatePub > older[j].DatePub })
 	tried := 0
 	for _, v := range older {
-		if channelRank(v.VersionType) > channelRank(root.VersionType) {
-			continue
-		}
+		// Before the channel filter: an installed beta ends the walk too.
 		if v.ID == installedID {
 			return nil, &ModFitError{Reason: fmt.Sprintf("%s, so it stays on %s. Switch the server to Java %d in Setup to update.", head, v.VersionNum, need)}
+		}
+		if channelRank(v.VersionType) > channelRank(root.VersionType) {
+			continue
 		}
 		if tried >= javaFallbackCap {
 			break

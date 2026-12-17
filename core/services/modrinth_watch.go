@@ -54,14 +54,9 @@ func (c *ModrinthWatchChecker) RunOnce(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if w.BuildID != nil || w.FollowPack {
-			allowed, err := watchPackReadable(ctx, c.Store, w)
-			if err != nil {
+			if ok, err := c.keepReadable(ctx, w); err != nil {
 				return err
-			}
-			if !allowed {
-				if err = c.Store.DeleteModrinthWatch(ctx, w.ID, w.UserID); err != nil {
-					return err
-				}
+			} else if !ok {
 				continue
 			}
 		}
@@ -79,7 +74,7 @@ func (c *ModrinthWatchChecker) RunOnce(ctx context.Context) error {
 			items = append(items, watchCompatItem(p))
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		matrix, checkErr := BuildMatrix(checkCtx, CompatRequest{Items: items, Loader: w.Loader, Current: w.Current, Targets: targets, Cache: c.Cache})
+		matrix, checkErr := BuildMatrix(checkCtx, CompatRequest{Items: items, Loader: w.Loader, Current: w.Current, Targets: targets, Releases: releases, Cache: c.Cache})
 		cancel()
 		versions := []models.ModrinthWatchVersion{}
 		failure := ""
@@ -97,14 +92,9 @@ func (c *ModrinthWatchChecker) RunOnce(ctx context.Context) error {
 			}
 		}
 		if w.BuildID != nil || w.FollowPack {
-			allowed, err := watchPackReadable(ctx, c.Store, w)
-			if err != nil {
+			if ok, err := c.keepReadable(ctx, w); err != nil {
 				return err
-			}
-			if !allowed {
-				if err = c.Store.DeleteModrinthWatch(ctx, w.ID, w.UserID); err != nil {
-					return err
-				}
+			} else if !ok {
 				continue
 			}
 		}
@@ -221,6 +211,28 @@ func WatchTargets(w models.ModrinthWatch, releases []string) []string {
 		out = append(out[offset:], out[:offset]...)[:32]
 	}
 	return out
+}
+
+// keepReadable reports whether the watcher may still read the pack. A definite
+// no deletes the watch. When nobody could tell (Modrinth or the database did
+// not answer) the watch stays and is checked again in an hour.
+func (c *ModrinthWatchChecker) keepReadable(ctx context.Context, w models.ModrinthWatch) (bool, error) {
+	allowed, err := watchPackReadable(ctx, c.Store, w)
+	if err != nil {
+		log.Printf("modrinth watch %d: pack access not checked: %v", w.ID, err)
+		if w.FollowPack {
+			// The result is only saved for the current recommendation. Its id
+			// is all that is taken over: the watcher may not see the rest.
+			current := w
+			_ = RefreshPackWatchSource(c.Store, &current)
+			w.CheckedBuildID = current.CheckedBuildID
+		}
+		return false, c.Store.CompleteModrinthWatch(ctx, w, nil, "Your access to this pack could not be checked. Retrying in one hour.")
+	}
+	if !allowed {
+		return false, c.Store.DeleteModrinthWatch(ctx, w.ID, w.UserID)
+	}
+	return true, nil
 }
 
 func watchPackReadable(ctx context.Context, st store.Store, w models.ModrinthWatch) (bool, error) {

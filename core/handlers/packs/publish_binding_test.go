@@ -100,6 +100,10 @@ func TestPublishUsesStoredOrNewProjectAndCallerPAT(t *testing.T) {
 				if r.URL.Host != "api.modrinth.com" {
 					return nil, fmt.Errorf("unexpected request outside mocked Modrinth publish")
 				}
+				// Before the upload of a frozen build: is it there already?
+				if r.Method == http.MethodGet && r.URL.Path == "/v2/project/"+tc.want+"/version" {
+					return answer(200, "[]"), nil
+				}
 				// After the upload: read the project, then set the new version's environment.
 				if r.Method == http.MethodGet && r.URL.Path == "/v2/project/"+tc.want {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"id":"` + tc.want + `","versions":["uploaded-version"]}`))}, nil

@@ -57,7 +57,7 @@ func TestRequestBound(t *testing.T) {
 		{"our storage uncapped stays uncapped", services.TemplateSettings{MaxSizeBytesAdmin: mib(2048)}, false, nil},
 		{"own storage takes the admin cap", services.TemplateSettings{MaxSizeBytesAdmin: mib(2048)}, true, mib(2048)},
 		{"own storage, admin cap 0, takes the default", services.TemplateSettings{MaxSizeBytesAdmin: mib(0)}, true, mib(2048)},
-		{"own storage, admin unlimited, falls to the hard body cap", services.TemplateSettings{}, true, nil},
+		{"own storage, admin unlimited, falls to the hard body cap", services.TemplateSettings{}, true, mib(maxUploadBody >> 20)},
 	}
 	for _, tc := range tests {
 		got := requestBound(tc.s, tc.own)

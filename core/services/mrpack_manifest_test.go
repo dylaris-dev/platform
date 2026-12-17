@@ -173,6 +173,10 @@ func TestSideFromEnv(t *testing.T) {
 	}{
 		{"client required, server unsupported -> client", map[string]string{"client": "required", "server": "unsupported"}, "client"},
 		{"client unsupported, server required -> server", map[string]string{"client": "unsupported", "server": "required"}, "server"},
+		// Foreign packs mark optional mods: one unsupported side decides alone.
+		{"client optional, server unsupported -> client", map[string]string{"client": "optional", "server": "unsupported"}, "client"},
+		{"client unsupported, server optional -> server", map[string]string{"client": "unsupported", "server": "optional"}, "server"},
+		{"both unsupported -> both", map[string]string{"client": "unsupported", "server": "unsupported"}, "both"},
 		{"both required -> both", map[string]string{"client": "required", "server": "required"}, "both"},
 		{"both optional -> both", map[string]string{"client": "optional", "server": "optional"}, "both"},
 		{"empty map -> both", map[string]string{}, "both"},

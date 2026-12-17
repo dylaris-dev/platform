@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -346,6 +347,8 @@ func (h *PacksHandler) ListBuilds(w http.ResponseWriter, r *http.Request) {
 		httpx.SendJSONError(w, "Failed to list builds", http.StatusInternalServerError)
 		return
 	}
+	// Half an import looks like the real version.
+	builds = slices.DeleteFunc(builds, func(b models.PackBuild) bool { return b.Importing() })
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "builds": builds})
 }
 

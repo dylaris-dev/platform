@@ -178,8 +178,37 @@ func (s *PostgresStore) AttachModversionToBuild(buildID, modversionID int, side 
 	return id, err
 }
 
-func (s *PostgresStore) DetachFromBuild(buildID, modversionID int) error {
-	_, err := s.db.Exec(`DELETE FROM build_modversions WHERE build_id=$1 AND modversion_id=$2`, buildID, modversionID)
+const deleteUnusedModversion = `DELETE FROM modversions mv WHERE mv.id=$1
+	AND NOT EXISTS (SELECT 1 FROM build_modversions o WHERE o.modversion_id = mv.id)`
+
+// DetachFromBuild removes one entry from a build. Nothing can attach a
+// modversion again once no build holds it, so the row goes too: left behind,
+// it kept its storage object referenced until the whole account was deleted.
+func (s *PostgresStore) DetachFromBuild(buildID, modversionID int) (string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM build_modversions WHERE build_id=$1 AND modversion_id=$2`, buildID, modversionID)
+	if err != nil {
+		return "", err
+	}
+	// The id comes from the request: one that was not in this build is not
+	// this caller's to delete.
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return "", err
+	}
+	var key string
+	if err := tx.QueryRow(deleteUnusedModversion+` RETURNING storage_key`, modversionID).Scan(&key); err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	return key, tx.Commit()
+}
+
+// DeleteUnusedModversion removes a modversion that could not be attached.
+func (s *PostgresStore) DeleteUnusedModversion(id int) error {
+	_, err := s.db.Exec(deleteUnusedModversion, id)
 	return err
 }
 

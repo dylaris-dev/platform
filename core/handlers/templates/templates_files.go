@@ -454,13 +454,17 @@ const ownStorageTransitDefault = 2 << 30
 // capture or a bundle is staged), and that disk is transit, not the tenant's
 // bucket. So each such request is held to the admin cap, the largest template
 // Core otherwise takes in; the template itself can still grow past it over
-// several requests. nil (an operator's "unlimited" admin cap) leaves
-// maxUploadBody as the bound.
+// several requests. An operator's "unlimited" admin cap is held to
+// maxUploadBody: left nil it bounded the body but not what a zip unpacks to.
 func requestBound(s services.TemplateSettings, ownStorage bool) *int64 {
 	if !ownStorage || s.MaxSizeBytes != nil {
 		return s.MaxSizeBytes
 	}
-	if s.MaxSizeBytesAdmin != nil && *s.MaxSizeBytesAdmin == 0 {
+	if s.MaxSizeBytesAdmin == nil {
+		v := int64(maxUploadBody)
+		return &v
+	}
+	if *s.MaxSizeBytesAdmin == 0 {
 		v := int64(ownStorageTransitDefault)
 		return &v
 	}

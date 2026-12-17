@@ -134,6 +134,11 @@ func TestJavaFit(t *testing.T) {
 		{"update stops at the installed build", 21,
 			map[string]int{"v746": 25, "v745": 21},
 			[]ModrinthVersion{v746, v745, v744}, "v745", "", "so it stays on 7.4.5", 1},
+		// The channel filter skipped the installed beta before the stop was
+		// looked at, and the walk went on to an older release: a downgrade.
+		{"update stops at an installed beta too", 21,
+			map[string]int{"v746": 25, "vbeta": 21, "v745": 21},
+			[]ModrinthVersion{v746, beta, v745, v744}, "vbeta", "", "so it stays on 7.4.5-beta", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tries := 0

@@ -41,19 +41,20 @@ func (h *ServerModsHandler) ServerCompat(w http.ResponseWriter, r *http.Request)
 	}
 
 	mode, specific := modcompat.Query(r)
-	targets, err := modcompat.ResolveTargets(r.Context(), srv.MinecraftVersion, mode, specific)
+	targets, releases, err := modcompat.ResolveTargets(r.Context(), srv.MinecraftVersion, mode, specific)
 	if err != nil {
 		httpx.SendJSONError(w, "Could not read the Minecraft version list from Modrinth: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	loader := strings.ToLower(srv.InstallerType)
 	matrix, err := services.BuildMatrix(r.Context(), services.CompatRequest{
-		Items:   items,
-		Loader:  loader,
-		Current: srv.MinecraftVersion,
-		Mode:    mode,
-		Targets: targets,
-		Cache:   modcompat.AvailabilityCache(h.d.Cache),
+		Items:    items,
+		Loader:   loader,
+		Current:  srv.MinecraftVersion,
+		Mode:     mode,
+		Targets:  targets,
+		Releases: releases,
+		Cache:    modcompat.AvailabilityCache(h.d.Cache),
 	})
 	if err != nil {
 		httpx.SendJSONError(w, "Availability check failed: "+err.Error(), http.StatusBadGateway)

@@ -9,6 +9,8 @@ import (
 	"log"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"dylaris-core/models"
@@ -101,35 +103,64 @@ func (s *Manager) DropPackDirs(dirs []string) {
 	if prov == nil {
 		return // no modpack storage configured: nothing was ever stored
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	seen := map[string]bool{}
-	for _, dir := range dirs {
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		if strings.HasPrefix(dir, "packs/") && !strings.HasSuffix(dir, "/") {
-			// A content object can have more than one row (a migrated build's
-			// copy shares the key); on a count error it stays.
-			if n, err := s.Store.CountModversionsByStorageKey(dir); err != nil || n > 0 {
-				continue
-			}
-			if err := prov.Delete(ctx, dir); err != nil {
-				log.Printf("packs: could not delete %s: %v", dir, err)
-			}
-			continue
-		}
-		if !strings.HasPrefix(dir, "modpacks/") || !strings.HasSuffix(dir, "/") {
-			continue
-		}
-		if err := dropStoredServerPack(ctx, prov, dir); err != nil {
-			log.Printf("packs: %v", err)
-		}
-		if err := prov.Delete(ctx, dir+"pack.mrpack"); err != nil {
-			log.Printf("packs: could not delete %spack.mrpack: %v", dir, err)
-		}
+	if len(dirs) <= dropInline {
+		s.dropPackObjects(prov, dirs, dropTimeout)
+		return
 	}
+	// ponytail: a restart halfway through leaves the rest behind; a table of
+	// keys to delete if that ever adds up.
+	go s.dropPackObjects(prov, dirs, dropTimeout)
+}
+
+const (
+	dropTimeout  = 15 * time.Second // per object
+	dropParallel = 8
+	dropInline   = 16 // more objects than this do not hold up the caller
+)
+
+// dropPackObjects gives every object its own timeout: a shared one left all
+// that came after it ran out in the storage for good.
+func (s *Manager) dropPackObjects(prov modpack.ModpackStorageProvider, objs []string, timeout time.Duration) {
+	slots := make(chan struct{}, dropParallel)
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	seen := map[string]bool{}
+	for _, obj := range objs {
+		if seen[obj] {
+			continue
+		}
+		seen[obj] = true
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			if err := s.dropPackObject(ctx, prov, obj); err != nil {
+				failed.Add(1)
+				log.Printf("packs: could not delete %s: %v", obj, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := failed.Load(); n > 0 {
+		log.Printf("packs: %d of %d stored objects were not deleted and stay in the modpack storage", n, len(seen))
+	}
+}
+
+func (s *Manager) dropPackObject(ctx context.Context, prov modpack.ModpackStorageProvider, obj string) error {
+	if strings.HasPrefix(obj, "packs/") && !strings.HasSuffix(obj, "/") {
+		// A content object can have more than one row (a migrated build's
+		// copy shares the key); on a count error it stays.
+		if n, err := s.Store.CountModversionsByStorageKey(obj); err != nil || n > 0 {
+			return err
+		}
+		return prov.Delete(ctx, obj)
+	}
+	if !strings.HasPrefix(obj, "modpacks/") || !strings.HasSuffix(obj, "/") {
+		return nil
+	}
+	return errors.Join(dropStoredServerPack(ctx, prov, obj), prov.Delete(ctx, obj+"pack.mrpack"))
 }
 
 // dropStoredServerPack deletes the server pack a build directory's server.last

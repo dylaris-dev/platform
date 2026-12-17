@@ -238,7 +238,7 @@ export interface ModrinthImportProject {
     hidden: boolean; packId?: number;
 }
 export interface ModrinthImportVersion { id: string; versionNumber: string; versionType: string; gameVersions: string[]; loaders: string[]; datePublished: string; buildId?: number; new?: boolean }
-export interface ImportVersionResult { success: boolean; message?: string; buildId?: number; linked?: number; uploaded?: number; warnings?: string[]; existing?: boolean }
+export interface ImportVersionResult { success: boolean; status?: number; message?: string; buildId?: number; linked?: number; uploaded?: number; warnings?: string[]; existing?: boolean }
 
 export async function listModrinthImportProjects(): Promise<{ success: boolean; message?: string; projects?: ModrinthImportProject[] }> {
     try { return handleResponse(await fetch(`${API_URL}/me/modrinth/projects`, { headers: getAuthHeader() })) as any; }

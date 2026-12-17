@@ -15,12 +15,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"dylaris-core/handlers/httpx"
 	"dylaris-core/handlers/validate"
@@ -34,7 +36,16 @@ import (
 const (
 	maxImportMrpackBytes = 200 << 20 // as for installs (node/installer_modpack.go)
 	maxImportFileBytes   = 256 << 20 // one non-Modrinth file a manifest downloads
+	importTimeout        = 45 * time.Minute
+	// A build still importing after this belongs to a Core that died. Longer
+	// than importTimeout, so a running import is never taken for one.
+	importStaleAfter = time.Hour
 )
+
+// importSlots bounds how many imports run at once in this Core: each holds the
+// archive and its unpacked files in memory, up to several hundred MiB, and
+// every pack owner can start as many as they like.
+var importSlots = make(chan struct{}, 2)
 
 type importProjectRow struct {
 	services.ModrinthProjectSummary
@@ -268,28 +279,21 @@ func (h *PacksHandler) ImportModrinthVersion(w http.ResponseWriter, r *http.Requ
 		httpx.SendJSONError(w, "That version does not belong to this pack's Modrinth project.", http.StatusNotFound)
 		return
 	}
-	builds, _ := h.d.Store.ListPackBuilds(pack.ID)
-	names := map[string]bool{}
-	for _, b := range builds {
-		if b.ModrinthVersionID == versionID {
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "buildId": b.ID, "existing": true})
-			return
-		}
-		names[b.VersionString] = true
-	}
 	prov, err := h.d.CoreStorage.BuildModpackProvider()
 	if err != nil || prov == nil {
 		httpx.SendJSONError(w, "No pack storage configured (Settings -> Modpacks)", http.StatusFailedDependency)
 		return
 	}
-	result, ierr := h.importVersion(r.Context(), prov, pack, version, names)
+	result, ierr := h.importVersion(r.Context(), prov, pack, version)
 	if ierr != nil {
 		log.Printf("packs: import of modrinth version %s into pack %d failed: %s", versionID, pack.ID, ierr.msg)
 		httpx.SendJSONError(w, ierr.msg, ierr.status)
 		return
 	}
-	h.audit(r, pack.OwnerID, pack.ID, "build.imported", map[string]any{"modrinthVersion": versionID, "buildId": result.BuildID})
-	publishPackEvent(r, h.d, "pack_builds.changed", pack.ID, map[string]interface{}{"packId": pack.ID})
+	if !result.Existing {
+		h.audit(r, pack.OwnerID, pack.ID, "build.imported", map[string]any{"modrinthVersion": versionID, "buildId": result.BuildID})
+		publishPackEvent(r, h.d, "pack_builds.changed", pack.ID, map[string]interface{}{"packId": pack.ID})
+	}
 	_ = json.NewEncoder(w).Encode(result)
 }
 
@@ -298,23 +302,91 @@ type importVersionResult struct {
 	BuildID  int      `json:"buildId"`
 	Linked   int      `json:"linked"`
 	Uploaded int      `json:"uploaded"`
+	Existing bool     `json:"existing,omitempty"` // the pack had this version already
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+func importStale(b *models.PackBuild) bool {
+	return b.Importing() && time.Since(b.CreatedAt) > importStaleAfter
+}
+
+// dropStaleImport removes what an import on a Core that died left behind.
+func (h *PacksHandler) dropStaleImport(pack *models.Pack, b *models.PackBuild) error {
+	objs := h.d.CoreStorage.PackBuildObjects(pack, b)
+	if err := h.d.Store.DeletePackBuild(b.ID, pack.ID); err != nil {
+		return err
+	}
+	h.d.CoreStorage.DropPackDirs(objs)
+	return nil
+}
+
+// importTarget looks at the pack's builds before v is imported: it returns the
+// build v already is (0 if none) and the build names that are taken.
+func (h *PacksHandler) importTarget(pack *models.Pack, v *services.ModrinthProjectVersion) (int, map[string]bool, *uploadError) {
+	builds, err := h.d.Store.ListPackBuilds(pack.ID)
+	if err != nil {
+		return 0, nil, upErr(http.StatusInternalServerError, "Could not read the pack's builds")
+	}
+	names := map[string]bool{}
+	for i := range builds {
+		b := &builds[i]
+		switch {
+		case b.ModrinthVersionID == v.ID:
+			return b.ID, nil, nil
+		case importStale(b) && b.ImportVersionID == v.ID:
+			if err := h.dropStaleImport(pack, b); err != nil {
+				return 0, nil, upErr(http.StatusInternalServerError, "Could not remove an unfinished import of this version")
+			}
+			continue
+		case b.Importing() && b.ImportVersionID == v.ID:
+			return 0, nil, upErr(http.StatusConflict, "Version "+v.VersionNumber+" is already being imported.")
+		case b.Publishing && b.VersionString == strings.TrimSpace(v.VersionNumber):
+			// On Modrinth already, its id not recorded here yet.
+			return 0, nil, upErr(http.StatusConflict, "Version "+v.VersionNumber+" is being published from here.")
+		}
+		names[b.VersionString] = true
+	}
+	return 0, names, nil
 }
 
 // importVersion builds one frozen, imported build. Anything that fails after
 // the build row exists removes the build again: half an import is worse than
 // none, because it looks like the real version.
-func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackStorageProvider, pack *models.Pack, v *services.ModrinthProjectVersion, names map[string]bool) (*importVersionResult, *uploadError) {
+func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackStorageProvider, pack *models.Pack, v *services.ModrinthProjectVersion) (*importVersionResult, *uploadError) {
+	select {
+	case importSlots <- struct{}{}:
+		defer func() { <-importSlots }()
+	case <-ctx.Done():
+		return nil, upErr(http.StatusServiceUnavailable, "The import was cancelled while waiting for others to finish.")
+	}
+	ctx, cancel := context.WithTimeout(ctx, importTimeout)
+	defer cancel()
+	existing, names, uerr := h.importTarget(pack, v)
+	if uerr != nil {
+		return nil, uerr
+	}
+	if existing != 0 {
+		return &importVersionResult{Success: true, BuildID: existing, Existing: true}, nil
+	}
 	file := v.PrimaryMrpack()
 	if file == nil {
 		return nil, upErr(http.StatusUnprocessableEntity, "Version "+v.VersionNumber+" has no .mrpack file.")
 	}
+	// 422 means the version itself: the sync goes on to the next one, where any
+	// other status stops it until the next pass.
+	if file.Size > maxImportMrpackBytes {
+		return nil, upErr(http.StatusUnprocessableEntity, fmt.Sprintf("The pack file is larger than the import limit of %d MiB.", maxImportMrpackBytes>>20))
+	}
 	data, err := services.DownloadAllowed(ctx, file.URL, maxImportMrpackBytes)
 	if err != nil {
-		return nil, upErr(http.StatusBadGateway, "Could not download the pack file: "+err.Error())
+		status := http.StatusBadGateway
+		if errors.Is(err, services.ErrDownloadRefused) {
+			status = http.StatusUnprocessableEntity
+		}
+		return nil, upErr(status, "Could not download the pack file: "+err.Error())
 	}
 	if want := file.Hashes["sha1"]; want != "" && !strings.EqualFold(want, sha1hex(data)) {
-		return nil, upErr(http.StatusBadGateway, "The downloaded pack file does not match Modrinth's checksum.")
+		return nil, upErr(http.StatusUnprocessableEntity, "The downloaded pack file does not match Modrinth's checksum.")
 	}
 	mrpack, err := services.ParseMrpackFull(data)
 	if err != nil {
@@ -337,16 +409,22 @@ func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackSt
 	if name == "" || names[name] {
 		name = strings.TrimSpace(name + " (" + v.ID + ")")
 	}
-	build := &models.PackBuild{PackID: pack.ID, VersionString: name, Minecraft: minecraft, Loader: loader, LoaderVersion: loaderVersion, Changelog: v.Changelog, Channel: models.ChannelDraft, ImportedFrom: "modrinth"}
+	build := &models.PackBuild{PackID: pack.ID, VersionString: name, Minecraft: minecraft, Loader: loader, LoaderVersion: loaderVersion, Changelog: v.Changelog, Channel: models.ChannelDraft, ImportedFrom: "modrinth", ImportVersionID: v.ID}
 	buildID, err := h.d.Store.CreatePackBuild(build)
 	if err != nil {
-		return nil, upErr(http.StatusConflict, "Could not create the build: "+err.Error())
+		// Most likely another import of this version that got here first: the
+		// row's import_version_id is unique in the pack.
+		log.Printf("packs: build for modrinth version %s in pack %d not created: %v", v.ID, pack.ID, err)
+		return nil, upErr(http.StatusConflict, "Could not create the build. Version "+v.VersionNumber+" may be importing already; reload and try again.")
 	}
 	build.ID = buildID
+	var stored []string // the objects this import wrote
 	fail := func(status int, msg string) (*importVersionResult, *uploadError) {
 		if err := h.d.Store.DeletePackBuild(buildID, pack.ID); err != nil {
 			log.Printf("packs: half-imported build %d not removed: %v", buildID, err)
 		}
+		// The rows naming them went with the build, and the storage cannot list.
+		h.d.CoreStorage.DropPackDirs(stored)
 		return nil, upErr(status, msg)
 	}
 	res := &importVersionResult{Success: true, BuildID: buildID}
@@ -392,6 +470,11 @@ func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackSt
 			continue
 		}
 		body, err := services.DownloadAllowed(ctx, f.Downloads[0], maxImportFileBytes)
+		if err != nil && !errors.Is(err, services.ErrDownloadRefused) {
+			// The build is frozen and never imported again, so a file that is
+			// only unreachable right now must not be left out of it for good.
+			return fail(http.StatusBadGateway, "Could not download "+path.Base(f.Path)+": "+err.Error())
+		}
 		if err != nil {
 			res.Warnings = append(res.Warnings, path.Base(f.Path)+" could not be downloaded and was skipped: "+err.Error())
 			continue
@@ -400,7 +483,9 @@ func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackSt
 			res.Warnings = append(res.Warnings, path.Base(f.Path)+" did not match its checksum and was skipped.")
 			continue
 		}
-		if herr := h.storeImportedFile(ctx, prov, pack, build, f.Path, kind, f.Side, body); herr != nil {
+		key, herr := h.storeImportedFile(ctx, prov, pack, build, f.Path, kind, f.Side, body)
+		stored = append(stored, key)
+		if herr != nil {
 			return fail(herr.status, herr.msg)
 		}
 		res.Uploaded++
@@ -410,10 +495,16 @@ func (h *PacksHandler) importVersion(ctx context.Context, prov modpack.ModpackSt
 			res.Warnings = append(res.Warnings, o.Path+" has an unusable path and was skipped.")
 			continue
 		}
-		if herr := h.storeImportedFile(ctx, prov, pack, build, o.Path, contentTypeForPath(o.Path), o.Side, o.Data); herr != nil {
+		key, herr := h.storeImportedFile(ctx, prov, pack, build, o.Path, contentTypeForPath(o.Path), o.Side, o.Data)
+		stored = append(stored, key)
+		if herr != nil {
 			return fail(herr.status, herr.msg)
 		}
 		res.Uploaded++
+	}
+
+	if ctx.Err() != nil {
+		return fail(http.StatusServiceUnavailable, "The import was cancelled.")
 	}
 
 	// The version's own .mrpack is not stored: installs take it from Modrinth
@@ -442,9 +533,14 @@ func (h *PacksHandler) addModrinthFileReference(ownerID string, b *models.PackBu
 	if err != nil {
 		return err
 	}
+	// The column holds 64 characters and the name is only a label here.
+	version := []rune(fileName)
+	if len(version) > 64 {
+		version = version[:64]
+	}
 	mvID, err := h.d.Store.CreateModversion(&models.Modversion{
 		ModID:               modID,
-		Version:             fileName,
+		Version:             string(version),
 		Filesize:            f.Size,
 		SHA1:                f.SHA1,
 		SHA512:              f.SHA512,
@@ -457,15 +553,15 @@ func (h *PacksHandler) addModrinthFileReference(ownerID string, b *models.PackBu
 	if err != nil {
 		return err
 	}
-	_, err = h.d.Store.AttachModversionToBuild(b.ID, mvID, f.Side)
-	return err
+	return h.attachNew(b, mvID, f.Side)
 }
 
 // storeImportedFile stores one file of an imported pack the way an upload is
-// stored, and attaches it to the build.
-func (h *PacksHandler) storeImportedFile(ctx context.Context, prov modpack.ModpackStorageProvider, pack *models.Pack, b *models.PackBuild, targetPath, kind, side string, data []byte) *uploadError {
+// stored, and attaches it to the build. It returns the key it wrote, also when
+// it fails after that.
+func (h *PacksHandler) storeImportedFile(ctx context.Context, prov modpack.ModpackStorageProvider, pack *models.Pack, b *models.PackBuild, targetPath, kind, side string, data []byte) (string, *uploadError) {
 	if !validContentTarget(targetPath) || !validContentSide(side) {
-		return upErr(http.StatusUnprocessableEntity, "Unusable path in pack: "+targetPath)
+		return "", upErr(http.StatusUnprocessableEntity, "Unusable path in pack: "+targetPath)
 	}
 	fileName := path.Base(targetPath)
 	slug := validate.Slugify(strings.TrimSuffix(fileName, ".jar"))
@@ -477,12 +573,11 @@ func (h *PacksHandler) storeImportedFile(ctx context.Context, prov modpack.Modpa
 	slug = fmt.Sprintf("%s-%x", slug, sum[:8])
 	meta, herr := h.streamWrappedUpload(ctx, prov, &memFile{Reader: bytes.NewReader(data)}, targetPath, pack.OwnerID, slug)
 	if herr != nil {
-		return herr
+		return "", herr
 	}
 	modID, err := h.d.Store.UpsertMod(&models.Mod{OwnerID: pack.OwnerID, Slug: slug, PrettyName: fileName, ContentType: kind})
 	if err != nil {
-		h.deleteIfUnreferenced(context.WithoutCancel(ctx), prov, meta.key)
-		return upErr(http.StatusInternalServerError, "Failed to save "+fileName)
+		return meta.key, upErr(http.StatusInternalServerError, "Failed to save "+fileName)
 	}
 	mvID, err := h.d.Store.CreateModversion(&models.Modversion{
 		ModID: modID, Version: meta.version, Filesize: meta.size, StorageKey: meta.key,
@@ -490,13 +585,12 @@ func (h *PacksHandler) storeImportedFile(ctx context.Context, prov modpack.Modpa
 		Source: models.SourceUpload, TargetPath: targetPath,
 	})
 	if err != nil {
-		h.deleteIfUnreferenced(context.WithoutCancel(ctx), prov, meta.key)
-		return upErr(http.StatusInternalServerError, "Failed to save "+fileName)
+		return meta.key, upErr(http.StatusInternalServerError, "Failed to save "+fileName)
 	}
-	if _, err := h.d.Store.AttachModversionToBuild(b.ID, mvID, side); err != nil {
-		return upErr(http.StatusInternalServerError, "Failed to attach "+fileName)
+	if err := h.attachNew(b, mvID, side); err != nil {
+		return meta.key, upErr(http.StatusInternalServerError, "Failed to attach "+fileName)
 	}
-	return nil
+	return meta.key, nil
 }
 
 // contentTypeForPath reads the content type off a Minecraft-relative path.

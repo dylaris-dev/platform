@@ -4,6 +4,7 @@ import (
 	"context"
 	"dylaris-core/models"
 	"dylaris-core/store"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ type liveWatchStore struct {
 	builds      []models.PackBuild
 	rows        map[int][]models.BuildContentEntry
 	allowed     bool
+	unknown     bool // the membership cannot be read
 	deleted     bool
 	completions int
 	failure     string
@@ -33,6 +35,9 @@ func (s *liveWatchStore) GetUserByID(string) (*models.User, error) { return &mod
 // The watcher reaches the pack through its Modrinth team while allowed; the
 // answers are fresh, so the checker never has to ask Modrinth.
 func (s *liveWatchStore) GetModrinthMembership(string, string) (*models.ModrinthMembership, error) {
+	if s.unknown {
+		return nil, errors.New("db down")
+	}
 	if s.allowed {
 		return &models.ModrinthMembership{State: "member", CheckedAt: time.Now()}, nil
 	}
@@ -53,12 +58,13 @@ func (s *liveWatchStore) CompleteModrinthWatch(_ context.Context, w models.Modri
 }
 
 func TestPackWatchRechecksLiveSourceAndRevocationBeforeDelivery(t *testing.T) {
-	for _, mode := range []string{"stable", "recommendation changes", "mod list changes", "access revoked", "draft only"} {
+	for _, mode := range []string{"stable", "recommendation changes", "mod list changes", "access revoked", "access unknown", "access unknown after the check", "draft only"} {
 		t.Run(mode, func(t *testing.T) {
 			selected := 1
 			entry := models.BuildContentEntry{PrettyName: "Fixture mod", ContentType: models.ContentTypeMod}
 			entry.ModrinthProjectID = "project"
 			s := &liveWatchStore{pack: &models.Pack{ID: 1, OwnerID: "owner", InternalName: "Live pack", ModrinthProjectID: "packproj", RecommendedBuildID: &selected}, builds: []models.PackBuild{{ID: 1, PackID: 1, VersionString: "1.0", Channel: "release"}, {ID: 2, PackID: 1, VersionString: "1.1", Channel: "draft"}}, rows: map[int][]models.BuildContentEntry{1: {entry}, 2: {entry}}, allowed: true}
+			s.unknown = mode == "access unknown"
 			if mode == "draft only" {
 				s.pack.RecommendedBuildID = nil
 				s.builds = s.builds[1:]
@@ -75,6 +81,8 @@ func TestPackWatchRechecksLiveSourceAndRevocationBeforeDelivery(t *testing.T) {
 						selected = 2
 					case "access revoked":
 						s.allowed = false
+					case "access unknown after the check":
+						s.unknown = true
 					case "mod list changes":
 						newMod := entry
 						newMod.ModrinthProjectID = "new-project"
@@ -95,6 +103,14 @@ func TestPackWatchRechecksLiveSourceAndRevocationBeforeDelivery(t *testing.T) {
 			case "draft only":
 				if s.completions != 1 || s.failure == "" || s.checked.CheckedBuildID != 0 {
 					t.Fatal("draft was silently promoted")
+				}
+			case "access unknown", "access unknown after the check":
+				// Nobody said the watcher lost access: the alert stays and the
+				// check is retried, with nothing delivered.
+				// CompleteModrinthWatch ignores any other build id, and the watch
+				// would stay due every minute.
+				if s.deleted || s.completions != 1 || s.failure == "" || s.checked.CheckedBuildID != 1 {
+					t.Fatalf("unanswered access check: deleted=%v completions=%d failure=%q", s.deleted, s.completions, s.failure)
 				}
 			case "access revoked":
 				if !s.deleted || s.completions != 0 {

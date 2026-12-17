@@ -119,17 +119,9 @@ func parseModrinthCDNURL(rawURL string) (projectID, versionID string, ok bool) {
 	return projectID, versionID, true
 }
 
-// sideFromEnv inverts envForSide (packs_mrpack.go:41-50): it maps a manifest env
-// block back to a side. client=required + server=unsupported -> "client";
-// client=unsupported + server=required -> "server"; anything else -> "both".
+// sideFromEnv maps a manifest env block to a side. Our own output only writes
+// the required/unsupported pair (envForSide), but imported manifests also say
+// "optional", so one unsupported side decides alone, as for a live project.
 func sideFromEnv(env map[string]string) string {
-	client, server := env["client"], env["server"]
-	switch {
-	case client == "required" && server == "unsupported":
-		return "client"
-	case client == "unsupported" && server == "required":
-		return "server"
-	default:
-		return "both"
-	}
+	return SideFromModrinth(env["client"], env["server"])
 }

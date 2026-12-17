@@ -44,11 +44,12 @@ func Query(r *http.Request) (mode, specific string) {
 }
 
 // ResolveTargets turns the request's mode into a concrete target list using
-// Modrinth's own release ordering.
-func ResolveTargets(ctx context.Context, current, mode, specific string) ([]string, error) {
+// Modrinth's own release ordering, which it returns as well.
+func ResolveTargets(ctx context.Context, current, mode, specific string) (targets, releases []string, err error) {
 	tags, err := services.FetchGameVersions(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return services.SelectCompatTargets(services.ReleaseVersions(tags), current, mode, specific), nil
+	releases = services.ReleaseVersions(tags)
+	return services.SelectCompatTargets(releases, current, mode, specific), releases, nil
 }

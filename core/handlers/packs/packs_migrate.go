@@ -278,7 +278,7 @@ func (h *PacksHandler) copyUploadedContent(ownerID string, e models.BuildContent
 	if err != nil {
 		return 0, err
 	}
-	if _, err := h.d.Store.AttachModversionToBuild(target.ID, mvID, e.Side); err != nil {
+	if err := h.attachNew(target, mvID, e.Side); err != nil {
 		return 0, err
 	}
 	return mvID, nil
