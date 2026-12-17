@@ -522,7 +522,7 @@ can still show what exists.
 | GET | `/api/gateway/link-routes` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.ListLinkRoutes` | the caller's route-only entries. |
 | POST | `/api/gateway/link-routes` | session | _no capability_ | RequireGatewayEnabled, RequireLocalGateway | `GatewayHandler.CreateLinkRoute` | authed, gateway-gated. |
 | DELETE | `/api/gateway/link-routes/{domain:.+}` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.DeleteLinkRoute` | owner-scoped. |
-| PUT | `/api/gateway/link-routes/{domain:[^/]+}/bedrock` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.SetLinkRouteBedrock` | body {"java": bool, "bedrock": bool}. |
+| PUT | `/api/gateway/link-routes/{domain:[^/]+}/bedrock` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.SetLinkRouteBedrock` | body {"java": bool, "bedrock": bool} or, for the customer's own Geyser, {"java": bool, "mode": "own", "geyser_target": "host:port"}. |
 | GET | `/api/gateway/link-routes/{domain:[^/]+}/floodgate-key` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.GetLinkRouteFloodgateKey` | the address's Floodgate key as key.pem (the 16 raw bytes Floodgate reads). |
 | PATCH | `/api/gateway/link-routes/{domain:[^/]+}/proxy-protocol` | session | _no capability_ | RequireGatewayEnabled, RequireLocalGateway | `GatewayHandler.SetLinkRouteProxyProtocol` | switches real player IP forwarding on one route-only entry. |
 | PUT | `/api/gateway/link-routes/{domain:[^/]+}/voice` | session | _no capability_ | RequireLocalGateway | `GatewayHandler.SetLinkRouteVoice` | body {"enabled": bool, "target_port": int, "public_host": string}. |
@@ -786,7 +786,7 @@ can still show what exists.
 | GET | `/api/servers/{id:[0-9]+}/backup-restores` | session | `backups.read` | - | `BackupHandler.ListRestores` | Recent restore history for a server, newest first. |
 | GET | `/api/servers/{id:[0-9]+}/backup-usage` | session | `backups.read` | - | `BackupHandler.BackupUsage` | Returns the on-disk bytes used by node-local backups for the given server, plus archive count. |
 | GET | `/api/servers/{id:[0-9]+}/bedrock` | session | `network.read` | - | `GatewayHandler.GetServerBedrock` | - |
-| PUT | `/api/servers/{id:[0-9]+}/bedrock/routes` | session | `network.write` | - | `GatewayHandler.SetRouteEdition` | body {"domain": "...", "java": bool, "bedrock": bool}. |
+| PUT | `/api/servers/{id:[0-9]+}/bedrock/routes` | session | `network.write` | - | `GatewayHandler.SetRouteEdition` | body {"domain": "...", "java": bool, "bedrock": bool, "mode": "edge"\|"own", "geyser_target": "host:port"}; mode own (the customer's Geyser, BYON nodes only) takes no bedrock field. |
 | POST | `/api/servers/{id:[0-9]+}/console/command` | session | `console.send` | - | `ConsoleHandler.SendCommand` | pushes one line onto the server's Redis input queue. |
 | GET | `/api/servers/{id:[0-9]+}/console/history` | session | `console.read` | - | `ConsoleHandler.GetHistory` | Returns up to ?count= (default and max 1000) log lines from the Redis Stream, oldest first, with their stream IDs. |
 | GET | `/api/servers/{id:[0-9]+}/console/stream` | session | `console.read` | - | `ConsoleHandler.StreamConsole` | Streams live server logs via SSE (Server-Sent Events). |

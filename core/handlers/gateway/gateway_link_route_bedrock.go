@@ -27,9 +27,17 @@ import (
 // its DNS points at one of our regions: the check runs only when Bedrock is
 // ADDED, and its verdict is stored for the list to show.
 
+// linkCapBedrockOwn is what a link announces when it can carry the customer's
+// own Geyser (Mode B): without it an address cannot be switched to own.
+const linkCapBedrockOwn = "bedrock-own"
+
 type linkRouteBedrockView struct {
 	Java    bool `json:"java"`
 	Bedrock bool `json:"bedrock"`
+	// Mode is "own" (the customer's Geyser) or absent: off and edge are told
+	// apart by Bedrock alone, as before. GeyserTarget is set for "own" only.
+	Mode         string `json:"mode,omitempty"`
+	GeyserTarget string `json:"geyser_target,omitempty"`
 	// HasKey: the address has a Floodgate key to download.
 	HasKey bool `json:"has_key"`
 	// Refusal is why Bedrock cannot be ADDED now; empty when it can.
@@ -115,22 +123,38 @@ func (h *GatewayHandler) pointingCNAMETargets() []string {
 }
 
 // SetLinkRouteBedrock PUT /api/gateway/link-routes/{domain}/bedrock - body
-// {"java": bool, "bedrock": bool}. Owner-scoped like the voice switch beside
-// it. Adding Bedrock is refused while the caller may not or the region has no
+// {"java": bool, "bedrock": bool} or, for the customer's own Geyser,
+// {"java": bool, "mode": "own", "geyser_target": "host:port"}. Owner-scoped
+// like the voice switch beside it. Adding Bedrock is refused while the caller may not or the region has no
 // entry; taking it away or changing Java never is.
 func (h *GatewayHandler) SetLinkRouteBedrock(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value("userID").(string)
 	isAdmin := r.Context().Value("isAdmin").(bool)
 	domain := mux.Vars(r)["domain"]
 	var req struct {
-		Java    *bool `json:"java"`
-		Bedrock *bool `json:"bedrock"`
+		Java         *bool  `json:"java"`
+		Bedrock      *bool  `json:"bedrock"`
+		Mode         string `json:"mode,omitempty"`
+		GeyserTarget string `json:"geyser_target"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Java == nil || req.Bedrock == nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Java == nil {
 		httpx.SendJSONError(w, `Invalid request: expected {"java": true|false, "bedrock": true|false}`, http.StatusBadRequest)
 		return
 	}
-	if !*req.Java && !*req.Bedrock {
+	own := false
+	switch req.Mode {
+	case "", services.BedrockModeEdge:
+	case services.BedrockModeOwn:
+		own = true
+	default:
+		httpx.SendJSONErrorCode(w, `The mode must be "edge" or "own".`, "edition_invalid", http.StatusBadRequest)
+		return
+	}
+	if req.Bedrock == nil && !own {
+		httpx.SendJSONError(w, `Invalid request: expected {"java": true|false, "bedrock": true|false}`, http.StatusBadRequest)
+		return
+	}
+	if !own && !*req.Java && !*req.Bedrock {
 		httpx.SendJSONErrorCode(w, "A route needs Java, Bedrock or both.", "edition_invalid", http.StatusBadRequest)
 		return
 	}
@@ -156,30 +180,15 @@ func (h *GatewayHandler) SetLinkRouteBedrock(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	if own {
+		h.setLinkRouteOwn(ctx, w, r, rt, prior, *req.Java, req.GeyserTarget)
+		return
+	}
 	// Set only when this request ran the own-domain check (an ADD).
 	var dnsCheck store.AddressDNSCheck
 	checked := false
-	if *req.Bedrock && (prior == nil || !prior.Bedrock) {
-		allowed, settingErr := h.bedrockAllowedChecked(r)
-		if !allowed && !managedAPICall(r, rt.OwnerID) {
-			if settingErr != nil {
-				bedrockSettingUnreadable(w, settingErr)
-				return
-			}
-			if err := managedLookupErr(r, rt.OwnerID); err != nil {
-				log.Printf("bedrock: link route %s: owner %s: %v", domain, rt.OwnerID, err)
-				httpx.SendJSONError(w, "Could not check whether Bedrock is allowed. Try again.", http.StatusInternalServerError)
-				return
-			}
-			httpx.SendJSONErrorCode(w, planNeededRefusal(r, rt.OwnerID, bedrockOff), "bedrock_disabled", http.StatusConflict)
-			return
-		}
-		if msg := guard.OwnerRefusal(h.d.Store, h.d.SuspendGrace, r, rt.OwnerID); msg != "" {
-			httpx.SendJSONError(w, msg, http.StatusForbidden)
-			return
-		}
-		if h.linkTokenRetiring(rt.OwnerID, rt.LinkToken) {
-			httpx.SendJSONErrorCode(w, kitRetiringMessage, "kit_retiring", http.StatusConflict)
+	if *req.Bedrock && (prior == nil || services.BedrockSetting(prior.Bedrock, prior.Mode) != services.BedrockModeEdge) {
+		if !h.bedrockAddAllowed(w, r, rt) {
 			return
 		}
 		if !services.GatewayRoutingEnabled(h.d.Store) || h.d.Redis == nil {
@@ -233,6 +242,90 @@ func (h *GatewayHandler) SetLinkRouteBedrock(w http.ResponseWriter, r *http.Requ
 		view = view.withDNS(dnsCheck)
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "bedrock": view})
+}
+
+// bedrockAddAllowed is the "may this caller give a route-only address
+// Bedrock" check, shared by both modes: the platform switch (a managed API call
+// is exempt), suspension and a retiring kit. It answers the refusal itself;
+// false means stop.
+func (h *GatewayHandler) bedrockAddAllowed(w http.ResponseWriter, r *http.Request, rt *store.CoreLinkRoute) bool {
+	allowed, settingErr := h.bedrockAllowedChecked(r)
+	if !allowed && !managedAPICall(r, rt.OwnerID) {
+		if settingErr != nil {
+			bedrockSettingUnreadable(w, settingErr)
+			return false
+		}
+		if err := managedLookupErr(r, rt.OwnerID); err != nil {
+			log.Printf("bedrock: link route %s: owner %s: %v", rt.Domain, rt.OwnerID, err)
+			httpx.SendJSONError(w, "Could not check whether Bedrock is allowed. Try again.", http.StatusInternalServerError)
+			return false
+		}
+		httpx.SendJSONErrorCode(w, planNeededRefusal(r, rt.OwnerID, bedrockOff), "bedrock_disabled", http.StatusConflict)
+		return false
+	}
+	if msg := guard.OwnerRefusal(h.d.Store, h.d.SuspendGrace, r, rt.OwnerID); msg != "" {
+		httpx.SendJSONError(w, msg, http.StatusForbidden)
+		return false
+	}
+	if h.linkTokenRetiring(rt.OwnerID, rt.LinkToken) {
+		httpx.SendJSONErrorCode(w, kitRetiringMessage, "kit_retiring", http.StatusConflict)
+		return false
+	}
+	return true
+}
+
+// setLinkRouteOwn is SetLinkRouteBedrock for mode own, once the route is
+// admitted as the caller's. The owner may always edit or leave an address that
+// is already own; only turning it on asks the add questions and needs a link
+// that announced bedrock-own.
+func (h *GatewayHandler) setLinkRouteOwn(ctx context.Context, w http.ResponseWriter, r *http.Request, rt *store.CoreLinkRoute, prior *store.LinkRouteEdition, java bool, target string) {
+	domain := rt.Domain
+	if managedAPICall(r, rt.OwnerID) {
+		httpx.SendJSONErrorCode(w, bedrockOwnManaged, "bedrock_own_managed_gateway", http.StatusConflict)
+		return
+	}
+	if err := services.ValidGeyserTarget(target, ""); err != nil {
+		httpx.SendJSONErrorCode(w, err.Error(), "geyser_target_invalid", http.StatusBadRequest)
+		return
+	}
+	if prior == nil || services.BedrockSetting(prior.Bedrock, prior.Mode) != services.BedrockModeOwn {
+		if !h.bedrockAddAllowed(w, r, rt) {
+			return
+		}
+		if !services.GatewayRoutingEnabled(h.d.Store) || h.d.Redis == nil {
+			gate.GatewayDisabledResponse(w)
+			return
+		}
+		ok, err := services.LinkAnnouncesCap(ctx, h.d.Redis, rt.LinkToken, linkCapBedrockOwn)
+		if err != nil || !ok {
+			httpx.SendJSONErrorCode(w, "The link of this route has not reported that it can carry your own Geyser. Update it to the latest version and make sure it is running, then try again.", "bedrock_own_link_too_old", http.StatusConflict)
+			return
+		}
+	}
+	var key []byte
+	if prior != nil {
+		key = prior.MediaKey
+	}
+	if len(key) == 0 {
+		var err error
+		if key, err = services.NewMediaKey(); err != nil {
+			log.Printf("bedrock: link route %s: %v", domain, err)
+			httpx.SendJSONError(w, "Failed to create the media key", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := h.d.Store.SetLinkRouteEditionOwn(domain, java, target, key); err != nil {
+		log.Printf("bedrock: link route %s: %v", domain, err)
+		httpx.SendJSONError(w, "Failed to save the route", http.StatusInternalServerError)
+		return
+	}
+	if err := h.bedrockService().PublishEditions(ctx, services.BedrockActive(r.Context(), h.d.FeatureFlags)); err != nil {
+		log.Printf("bedrock: link route %s: publish editions: %v", domain, err)
+		httpx.SendJSONError(w, "The route was saved, but the gateway could not be told yet. It applies within a minute.", http.StatusBadGateway)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true,
+		"bedrock": linkRouteBedrockView{Java: java, Mode: services.BedrockModeOwn, GeyserTarget: target, HasKey: prior != nil && prior.Key != nil}})
 }
 
 // GetLinkRouteFloodgateKey GET /api/gateway/link-routes/{domain}/floodgate-key
@@ -322,7 +415,11 @@ func (h *GatewayHandler) linkRouteBedrockViews(ctx context.Context, domains []st
 	for _, d := range domains {
 		v := linkRouteBedrockView{Java: true}
 		if e, ok := stored[d]; ok {
-			v = linkRouteBedrockView{Java: e.Java, Bedrock: e.Bedrock, HasKey: true}
+			v = linkRouteBedrockView{Java: e.Java, Bedrock: e.Bedrock, HasKey: e.Key != nil}
+			if services.BedrockSetting(e.Bedrock, e.Mode) == services.BedrockModeOwn {
+				v.Mode = services.BedrockModeOwn
+				v.GeyserTarget = e.GeyserTarget
+			}
 		}
 		c, checked := checks[strings.ToLower(d)]
 		if checked && !regional[d] {

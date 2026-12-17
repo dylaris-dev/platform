@@ -25,6 +25,10 @@ type bedrockSwitchStore struct {
 	audience string
 	// settingErr fails the read of the Bedrock setting itself.
 	settingErr error
+	// byon makes the server's node a customer's own (OwnerID set).
+	byon bool
+	// ownCalls records SetRouteEditionOwn; links record SetLinkRouteEditionOwn.
+	ownCalls []ownCall
 }
 
 func (f *bedrockSwitchStore) EnableBedrock(_ int, k []byte) error {

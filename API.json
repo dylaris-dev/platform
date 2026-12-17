@@ -2580,7 +2580,7 @@
       "path": "/api/gateway/link-routes/{domain:[^/]+}/bedrock",
       "auth": "session",
       "authorization": "no capability",
-      "description": "body {\"java\": bool, \"bedrock\": bool}.",
+      "description": "body {\"java\": bool, \"bedrock\": bool} or, for the customer's own Geyser, {\"java\": bool, \"mode\": \"own\", \"geyser_target\": \"host:port\"}.",
       "handler": "GatewayHandler.SetLinkRouteBedrock",
       "group": "gateway",
       "external": false
@@ -4415,7 +4415,7 @@
       "path": "/api/servers/{id:[0-9]+}/bedrock/routes",
       "auth": "session",
       "authorization": "network.write",
-      "description": "body {\"domain\": \"...\", \"java\": bool, \"bedrock\": bool}.",
+      "description": "body {\"domain\": \"...\", \"java\": bool, \"bedrock\": bool, \"mode\": \"edge\"|\"own\", \"geyser_target\": \"host:port\"}; mode own (the customer's Geyser, BYON nodes only) takes no bedrock field.",
       "handler": "GatewayHandler.SetRouteEdition",
       "group": "servers",
       "external": false

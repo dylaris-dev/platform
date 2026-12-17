@@ -27,6 +27,10 @@ type bedrockRouteView struct {
 	Domain  string `json:"domain"`
 	Java    bool   `json:"java"`
 	Bedrock bool   `json:"bedrock"`
+	// Mode is "own" (the customer's Geyser) or absent: off and edge are
+	// told apart by Bedrock alone, as before. GeyserTarget is set for "own" only.
+	Mode         string `json:"mode,omitempty"`
+	GeyserTarget string `json:"geyser_target,omitempty"`
 	// OwnDomain: the address is on the customer's own domain.
 	OwnDomain bool `json:"ownDomain,omitempty"`
 	// The last stored DNS check of an own-domain address (Core's own in local
@@ -220,8 +224,14 @@ func (h *GatewayHandler) GetServerBedrock(w http.ResponseWriter, r *http.Request
 	}
 	listed := map[string]bool{}
 	for _, e := range rows {
-		v.Enabled = v.Enabled || e.Bedrock
-		v.Routes = append(v.Routes, route(e.Domain, e.Java, e.Bedrock))
+		setting := services.BedrockSetting(e.Bedrock, e.Mode)
+		v.Enabled = v.Enabled || setting == services.BedrockModeEdge
+		rv := route(e.Domain, e.Java, setting == services.BedrockModeEdge)
+		if setting == services.BedrockModeOwn {
+			rv.Mode = setting
+			rv.GeyserTarget = e.GeyserTarget
+		}
+		v.Routes = append(v.Routes, rv)
 		listed[strings.ToLower(e.Domain)] = true
 	}
 	for _, d := range own {
@@ -233,7 +243,9 @@ func (h *GatewayHandler) GetServerBedrock(w http.ResponseWriter, r *http.Request
 }
 
 // SetRouteEdition PUT /api/servers/{id}/bedrock/routes - body
-// {"domain": "...", "java": bool, "bedrock": bool}. Giving a route Bedrock is
+// {"domain": "...", "java": bool, "bedrock": bool, "mode": "edge"|"own",
+// "geyser_target": "host:port"}; mode own (the customer's Geyser, BYON nodes
+// only) takes no bedrock field. Giving a route Bedrock is
 // refused while the caller may not, or the region has no Bedrock entry;
 // taking it away or changing Java never is, so an owner can always get out of
 // a state. The table is written first and the gateway list after it.
@@ -247,17 +259,37 @@ func (h *GatewayHandler) SetRouteEdition(w http.ResponseWriter, r *http.Request)
 		Domain  string `json:"domain"`
 		Java    *bool  `json:"java"`
 		Bedrock *bool  `json:"bedrock"`
+		// Mode is "edge" (also when absent) or "own".
+		Mode         string `json:"mode,omitempty"`
+		GeyserTarget string `json:"geyser_target"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Java == nil || req.Bedrock == nil || req.Domain == "" {
+	own := false
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Java == nil || req.Domain == "" {
 		httpx.SendJSONError(w, `Invalid request: expected {"domain": "...", "java": true|false, "bedrock": true|false}`, http.StatusBadRequest)
 		return
 	}
-	if !*req.Java && !*req.Bedrock {
+	switch req.Mode {
+	case "", services.BedrockModeEdge:
+	case services.BedrockModeOwn:
+		own = true
+	default:
+		httpx.SendJSONErrorCode(w, `The mode must be "edge" or "own".`, "edition_invalid", http.StatusBadRequest)
+		return
+	}
+	if req.Bedrock == nil && !own {
+		httpx.SendJSONError(w, `Invalid request: expected {"domain": "...", "java": true|false, "bedrock": true|false}`, http.StatusBadRequest)
+		return
+	}
+	if !own && !*req.Java && !*req.Bedrock {
 		httpx.SendJSONErrorCode(w, "A route needs Java, Bedrock or both.", "edition_invalid", http.StatusBadRequest)
 		return
 	}
 	rg, merr := services.ActiveRemoteGateway(h.d.GatewayRemote, h.d.RemoteGateway)
 	if gate.GatewayModeError(w, merr) {
+		return
+	}
+	if own && rg != nil {
+		httpx.SendJSONErrorCode(w, bedrockOwnManaged, "bedrock_own_managed_gateway", http.StatusConflict)
 		return
 	}
 	if rg != nil {
@@ -289,13 +321,31 @@ func (h *GatewayHandler) SetRouteEdition(w http.ResponseWriter, r *http.Request)
 		httpx.SendJSONError(w, "Failed to read the Bedrock setting", http.StatusInternalServerError)
 		return
 	}
-	hadBedrock := false
+	var prior store.RouteEdition
 	for _, e := range rows {
 		if e.Domain == req.Domain {
-			hadBedrock = e.Bedrock
+			prior = e
 		}
 	}
-	if *req.Bedrock && !hadBedrock {
+	prevSetting := services.BedrockSetting(prior.Bedrock, prior.Mode)
+	if own {
+		if !h.admitServerOwn(w, r, srv, req.GeyserTarget, prevSetting != services.BedrockModeOwn) {
+			return
+		}
+		key := prior.MediaKey
+		if len(key) == 0 {
+			if key, err = services.NewMediaKey(); err != nil {
+				log.Printf("bedrock: server %d: %v", srv.ID, err)
+				httpx.SendJSONError(w, "Failed to create the media key", http.StatusInternalServerError)
+				return
+			}
+		}
+		if err := h.d.Store.SetRouteEditionOwn(srv.ID, req.Domain, *req.Java, req.GeyserTarget, key); err != nil {
+			log.Printf("bedrock: server %d: route %s: %v", srv.ID, req.Domain, err)
+			httpx.SendJSONError(w, "Failed to save the route", http.StatusInternalServerError)
+			return
+		}
+	} else if *req.Bedrock && prevSetting != services.BedrockModeEdge {
 		if allowed, err := h.bedrockAllowedChecked(r); err != nil {
 			bedrockSettingUnreadable(w, err)
 			return
@@ -311,18 +361,63 @@ func (h *GatewayHandler) SetRouteEdition(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if err := h.d.Store.SetRouteEdition(srv.ID, req.Domain, *req.Java, *req.Bedrock); err != nil {
-		log.Printf("bedrock: server %d: route %s: %v", srv.ID, req.Domain, err)
-		httpx.SendJSONError(w, "Failed to save the route", http.StatusInternalServerError)
-		return
+	if !own {
+		if err := h.d.Store.SetRouteEdition(srv.ID, req.Domain, *req.Java, *req.Bedrock); err != nil {
+			log.Printf("bedrock: server %d: route %s: %v", srv.ID, req.Domain, err)
+			httpx.SendJSONError(w, "Failed to save the route", http.StatusInternalServerError)
+			return
+		}
 	}
 	if err := h.bedrockService().PublishEditions(ctx, services.BedrockActive(r.Context(), h.d.FeatureFlags)); err != nil {
 		log.Printf("bedrock: server %d: publish editions: %v", srv.ID, err)
 		httpx.SendJSONError(w, "The route was saved, but the gateway could not be told yet. It applies within a minute.", http.StatusBadGateway)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]interface{}{"success": true,
-		"route": bedrockRouteView{Domain: req.Domain, Java: *req.Java, Bedrock: *req.Bedrock}})
+	view := bedrockRouteView{Domain: req.Domain, Java: *req.Java}
+	if own {
+		view.Mode, view.GeyserTarget = services.BedrockModeOwn, req.GeyserTarget
+	} else {
+		view.Bedrock = *req.Bedrock
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "route": view})
+}
+
+const (
+	bedrockOwnManaged   = "With the managed gateway, run your own Geyser on your own public address. Dylaris does not put it behind its edge."
+	bedrockOwnNeedsBYON = "Your own Geyser is available for servers on your own node and for route-only addresses. Use Geyser at Dylaris for this server."
+)
+
+// admitServerOwn is the admission of mode own for a hosted server: its node
+// must be the customer's own (BYON) and the target the server's own container.
+// adding is true when the address was not already own: only then does the
+// "may this caller have Bedrock" check run, so an owner can always edit or
+// leave a state they are in. Answers the refusal itself; false means stop.
+func (h *GatewayHandler) admitServerOwn(w http.ResponseWriter, r *http.Request, srv *models.Server, target string, adding bool) bool {
+	node, err := h.d.Store.GetNodeByID(srv.NodeID)
+	if err != nil || node == nil {
+		log.Printf("bedrock: server %d: node %d: %v", srv.ID, srv.NodeID, err)
+		httpx.SendJSONError(w, "Failed to read the server's node", http.StatusInternalServerError)
+		return false
+	}
+	if node.OwnerID == nil {
+		httpx.SendJSONErrorCode(w, bedrockOwnNeedsBYON, "bedrock_own_needs_byon", http.StatusConflict)
+		return false
+	}
+	if err := services.ValidGeyserTarget(target, srv.UUID); err != nil {
+		httpx.SendJSONErrorCode(w, err.Error(), "geyser_target_invalid", http.StatusBadRequest)
+		return false
+	}
+	if !adding {
+		return true
+	}
+	if allowed, err := h.bedrockAllowedChecked(r); err != nil {
+		bedrockSettingUnreadable(w, err)
+		return false
+	} else if !allowed {
+		httpx.SendJSONErrorCode(w, bedrockOff, "bedrock_disabled", http.StatusConflict)
+		return false
+	}
+	return !guard.RefuseIfSuspended(w, r, h.d.Store, h.d.SuspendGrace, srv)
 }
 
 const (
