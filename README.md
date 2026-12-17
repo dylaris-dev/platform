@@ -1175,8 +1175,8 @@ This is the restore Core itself runs (`--single-transaction`: either all of it a
 
 Built in, under Settings, Platform Backups. A job has a schedule (the grammar under [Backup schedules](#backup-schedules)), a selection, a destination and a retention count:
 
-- **Selection**: the platform database (`database.dump`, a `pg_dump` custom-format dump), the statistics database when one is configured (`metrics.dump`), the Core storage of published modpacks, and servers. A selected server is not copied into the bundle: the run asks that server's own backup job to run, and records the reference.
-- **Destination**: the job's backup storage, else the default backup storage (add one under Settings, Server Backups first). Bundles land under `platform-backups/<job id>/` as `.dylaris-bundle` files.
+- **Selection**: the platform database (`database.dump`, a `pg_dump` custom-format dump), the statistics database when one is configured (`metrics.dump`), the Core storage of published modpacks, and servers. A selected server is not copied into the bundle: the run asks every backup job of that server to run, and records the references.
+- **Destination**: the job's backup storage, else the default backup storage (add one under Settings, Server Backups first). Storage on a single node is refused. Bundles land under `platform-backups/<job id>/` as `.dylaris-bundle` files.
 - **Retention**: the newest N bundles of a job are kept and older ones deleted; 0 keeps everything.
 - **Encryption**: one passphrase for all jobs (Settings, Platform Backups), stored encrypted at rest. A run without it is refused. The bundle is encrypted under a key derived from the passphrase; only a two-line header (format version, creation time, source release) is readable without it. The bundle also carries the source's `CLUSTER_SECRET`, so keep the passphrase outside DYLARIS: without it a bundle cannot be opened.
 
