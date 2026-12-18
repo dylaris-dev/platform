@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -204,28 +205,48 @@ func (b *BedrockService) ownPublication(ctx context.Context, own []ownRoute) (fi
 			return nil, nil, fmt.Errorf("dns checks of own bedrock addresses: %w", err)
 		}
 	}
+	// One Geyser per server: the router keys media by the server uuid, so every
+	// address of a server carries the key and target of its canonical row (the
+	// lexically first domain), which is also what the node forwarder gets.
+	canon := map[string]ownRoute{}
+	ports := map[string]int{}
 	for _, o := range own {
+		if o.serverUUID == "" {
+			continue
+		}
+		if _, done := canon[o.serverUUID]; done {
+			continue
+		}
+		_, portStr, _ := net.SplitHostPort(o.target)
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			log.Printf("bedrock own: server %s address %s: bad geyser target %q, skipped", o.serverUUID, o.domain, o.target)
+			continue
+		}
+		canon[o.serverUUID], ports[o.serverUUID] = o, port
+	}
+	for _, o := range own {
+		if o.serverUUID != "" {
+			c, ok := canon[o.serverUUID]
+			if !ok {
+				continue
+			}
+			o.key, o.target = c.key, c.target
+		}
 		key := hex.EncodeToString(o.key)
 		v, err := json.Marshal(BedrockOwnEntry{V: 1, Subject: o.subject, Key: key, Target: o.target})
 		if err != nil {
 			return nil, nil, err
 		}
 		fields = append(fields, o.domain, string(v))
-		if o.serverUUID == "" {
-			continue
-		}
-		k := ServerBedrockMediaKey(o.serverUUID)
-		if _, done := nodeKeys[k]; done {
-			continue
-		}
-		_, portStr, _ := net.SplitHostPort(o.target)
-		port, _ := strconv.Atoi(portStr) // validated at admission
-		host, region := BedrockOwnLookup(o.domain, edges, checks)
-		nv, err := json.Marshal(serverVoiceEntry{V: 1, Region: region, Port: 0, InternalPort: port, Key: key, Host: host})
+	}
+	for uuid, c := range canon {
+		host, region := BedrockOwnLookup(c.domain, edges, checks)
+		nv, err := json.Marshal(serverVoiceEntry{V: 1, Region: region, Port: 0, InternalPort: ports[uuid], Key: hex.EncodeToString(c.key), Host: host})
 		if err != nil {
 			return nil, nil, err
 		}
-		nodeKeys[k] = string(nv)
+		nodeKeys[ServerBedrockMediaKey(uuid)] = string(nv)
 	}
 	return fields, nodeKeys, nil
 }

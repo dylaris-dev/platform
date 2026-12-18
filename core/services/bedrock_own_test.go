@@ -185,3 +185,45 @@ func TestPublishEditionsOwn(t *testing.T) {
 		}
 	})
 }
+
+func TestPublishEditionsOwnTwoAddressesOneServer(t *testing.T) {
+	mr, rdb := newVoiceRedis(t)
+	fs := newBedrockFake()
+	const uuid = "uuid-7"
+	k1, k2 := bytes.Repeat([]byte{0x01}, 32), bytes.Repeat([]byte{0x02}, 32)
+	fs.eds = []store.RouteEdition{
+		{Domain: "b.example.com", ServerID: 7, ServerUUID: uuid, Java: true, Mode: BedrockModeOwn, GeyserTarget: "mc_" + uuid + ":19133", MediaKey: k2},
+		{Domain: "a.example.com", ServerID: 7, ServerUUID: uuid, Java: true, Mode: BedrockModeOwn, GeyserTarget: "mc_" + uuid + ":19132", MediaKey: k1},
+	}
+	if err := NewBedrockService(fs, rdb).PublishEditions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	want := BedrockOwnEntry{1, uuid, hex.EncodeToString(k1), "mc_" + uuid + ":19132"}
+	for _, d := range []string{"a.example.com", "b.example.com"} {
+		var e BedrockOwnEntry
+		if err := json.Unmarshal([]byte(mr.HGet(BedrockOwnKey, d)), &e); err != nil || e != want {
+			t.Errorf("%s = %+v, %v; want %+v", d, e, err, want)
+		}
+	}
+	node, _ := mr.Get(ServerBedrockMediaKey(uuid))
+	var nv struct {
+		Key          string `json:"key"`
+		InternalPort int    `json:"internal_port"`
+	}
+	if err := json.Unmarshal([]byte(node), &nv); err != nil || nv.Key != want.Key || nv.InternalPort != 19132 {
+		t.Errorf("node key %s, %v", node, err)
+	}
+}
+
+func TestPublishEditionsOwnBadTargetPortIsSkipped(t *testing.T) {
+	mr, rdb := newVoiceRedis(t)
+	fs := newBedrockFake()
+	fs.eds = []store.RouteEdition{{Domain: "a.example.com", ServerID: 7, ServerUUID: "uuid-7", Java: true, Mode: BedrockModeOwn,
+		GeyserTarget: "mc_uuid-7:nope", MediaKey: bytes.Repeat([]byte{1}, 32)}}
+	if err := NewBedrockService(fs, rdb).PublishEditions(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if mr.Exists(BedrockOwnKey) || mr.Exists(ServerBedrockMediaKey("uuid-7")) {
+		t.Errorf("a bad target was published: %v", mr.Keys())
+	}
+}
