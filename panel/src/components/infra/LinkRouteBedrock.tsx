@@ -54,7 +54,7 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
                 const fallback = 'The route could not be changed.';
                 return own ? ownErrorText(res, fallback) : res?.message || res?.error || fallback;
             }
-            onSaved({ ...res.bedrock, refusal: bedrock?.refusal });
+            onSaved({ ...res.bedrock, refusal: bedrock?.refusal, own_available: bedrock?.own_available });
             toast(own ? `${domain}: your own Geyser.` : next === 'java' ? `${domain}: Java only.` : next === 'both' ? `${domain}: Java and Bedrock.` : `${domain}: Bedrock only.`);
             return null;
         } catch {
@@ -101,8 +101,8 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
                 defaultTarget={defaultGeyserTarget()}
                 targetHelp="Where your Geyser listens, for signaling and media on the same port: 127.0.0.1:<port> on the machine of this link, or a host listed in the link's LINK_ALLOWED_TARGETS."
                 trustedProxies={['127.0.0.1']}
-                ownOk
-                ownWhy=""
+                ownOk={!!bedrock?.own_available}
+                ownWhy="Your own Geyser is not available on this platform yet."
                 busy={busy}
                 onEdge={() => save(current, undefined, true)}
                 onSaveOwn={target => save(current, { target }, true)}

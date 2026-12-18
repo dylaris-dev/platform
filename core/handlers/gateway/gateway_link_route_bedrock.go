@@ -42,6 +42,9 @@ type linkRouteBedrockView struct {
 	HasKey bool `json:"has_key"`
 	// Refusal is why Bedrock cannot be ADDED now; empty when it can.
 	Refusal string `json:"refusal,omitempty"`
+	// OwnAvailable: the operator allows the own Geyser (bedrock.own_enabled).
+	// Only the list sets it; the panel keeps it across a save.
+	OwnAvailable bool `json:"own_available,omitempty"`
 	// The last stored DNS check of an address on the customer's own domain:
 	// "" and null for an address on one of our domains and for one never
 	// checked. Display only: the add always checks afresh.
@@ -416,10 +419,11 @@ func (h *GatewayHandler) linkRouteBedrockViews(ctx context.Context, domains []st
 		}
 	}
 	out := make(map[string]linkRouteBedrockView, len(domains))
+	ownOn := h.d.FeatureFlags.BedrockOwnEnabled(ctx)
 	for _, d := range domains {
-		v := linkRouteBedrockView{Java: true}
+		v := linkRouteBedrockView{Java: true, OwnAvailable: ownOn}
 		if e, ok := stored[d]; ok {
-			v = linkRouteBedrockView{Java: e.Java, Bedrock: e.Bedrock, HasKey: e.Key != nil}
+			v = linkRouteBedrockView{Java: e.Java, Bedrock: e.Bedrock, HasKey: e.Key != nil, OwnAvailable: ownOn}
 			if services.BedrockSetting(e.Bedrock, e.Mode) == services.BedrockModeOwn {
 				v.Mode = services.BedrockModeOwn
 				v.GeyserTarget = e.GeyserTarget

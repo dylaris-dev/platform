@@ -262,3 +262,14 @@ func TestSetLinkRouteBedrockOwnOperatorSwitch(t *testing.T) {
 		t.Fatalf("on: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestLinkRouteBedrockViewsOwnAvailableFollowsOperatorSwitch(t *testing.T) {
+	e, ls := newLinkBedrock(t)
+	for _, off := range []bool{true, false} {
+		ls.ownOff = off
+		v := e.h.linkRouteBedrockViews(context.Background(), []string{linkDomain})[linkDomain]
+		if v.OwnAvailable == off {
+			t.Fatalf("ownOff %v: OwnAvailable %v", off, v.OwnAvailable)
+		}
+	}
+}

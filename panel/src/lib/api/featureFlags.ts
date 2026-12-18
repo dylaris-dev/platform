@@ -83,6 +83,9 @@ export interface FeatureFlagsAdminPayload {
     // Voice chat, global scope. Role, user and server overrides live behind
     // /admin/voice-permissions.
     voiceChat?: boolean;
+    // Bedrock Mode B (the customer's own Geyser), bedrock.own_enabled. Carried
+    // through unchanged; no control yet.
+    bedrockOwn?: boolean;
     // NO metrics flag. Long-term statistics are switched on by
     // /admin/settings/metrics-db, together with the database they record into:
     // the resolution is fixed the moment recording starts and nothing can be

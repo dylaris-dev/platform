@@ -1586,6 +1586,8 @@ export interface LinkRouteVoice {
 export interface LinkRouteBedrock {
     java: boolean; bedrock: boolean; has_key: boolean; refusal?: string;
     mode?: 'own'; geyser_target?: string;
+    /** The operator allows the own Geyser (bedrock.own_enabled); absent is false. */
+    own_available?: boolean;
     dns_status?: string; dns_checked_at?: string | null; dns_failing_since?: string | null;
 }
 export interface CreateLinkRouteRequest extends CreateRouteRequest {

@@ -63,7 +63,7 @@ export default function FeaturesTab() {
     // its numbers on blur, and everything else waiting for a save bar - on
     // controls that look identical to each other. All three are dirty states
     // now, and each is committed by the card it lives in.
-    const [platformFlags, setPlatformFlags] = useState<FeatureFlagsAdminPayload>({ tickets: false, modpacks: true, modpackAuthoring: false, autoMove: false, byon: false, routeOnly: false, proxyProtocol: false, voiceChat: false, userApiKeys: false, userApiKeyAllowedCaps: '', modConfigs: 'off', ownStorage: 'all', bedrock: 'off', templates: 'off', templatesMaxPerUser: '10', templatesMaxSizeMb: '512', templatesMaxSizeMbAdmin: '2048', templatesContentPolicy: 'no-jars', templatesPlatformForUsers: false, templatesCreateRequiresRole: false, templatesStorageConnectionId: 0 });
+    const [platformFlags, setPlatformFlags] = useState<FeatureFlagsAdminPayload>({ tickets: false, modpacks: true, modpackAuthoring: false, autoMove: false, byon: false, routeOnly: false, proxyProtocol: false, voiceChat: false, bedrockOwn: false, userApiKeys: false, userApiKeyAllowedCaps: '', modConfigs: 'off', ownStorage: 'all', bedrock: 'off', templates: 'off', templatesMaxPerUser: '10', templatesMaxSizeMb: '512', templatesMaxSizeMbAdmin: '2048', templatesContentPolicy: 'no-jars', templatesPlatformForUsers: false, templatesCreateRequiresRole: false, templatesStorageConnectionId: 0 });
     const [platformSaving, setPlatformSaving] = useState(false);
     const platformSnapshot = useRef<FeatureFlagsAdminPayload | null>(null);
 

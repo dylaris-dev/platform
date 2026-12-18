@@ -333,6 +333,8 @@ func TestPointingNeverResolvesOnReadPathsBedrock(t *testing.T) {
 // empty until a check ran. No lookup anywhere.
 func TestExistingCustomersSeeNoChangeUntilTheyAddSomethingBedrock(t *testing.T) {
 	m, res := newBedrockOwnDomainEnv(t)
+	// The production default: Mode B is off, so the list is byte-identical.
+	m.ms.ownOff = true
 	seedLinkRoute(t, m.e.h.d.Redis, linkDomain, services.GatewayRoute{CoreOwned: true, OwnerID: "owner-1"})
 	key := bytes.Repeat([]byte{9}, 16)
 	for _, d := range []string{odDomain, linkDomain} {
