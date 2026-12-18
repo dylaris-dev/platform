@@ -1,23 +1,98 @@
 // Pure helpers for Bedrock on routes (RoutesModal, BedrockRoutes).
-import { setRouteEdition, type BedrockRouteEdition, type LinkRouteBedrock, type ServerBedrock } from './api';
+import { setRouteEdition, type BedrockRouteEdition, type EditionBody, type LinkRouteBedrock, type ServerBedrock } from './api';
 import type { SegmentedOption } from '@/components/ui/Segmented';
 import { refusalText } from './gatewayProvider';
 import { fmtDate, fmtDateTime } from './time';
 
 export type Edition = 'java' | 'bedrock' | 'both';
 
-/** A route Core has no row for is Java only. */
+/** A route Core has no row for is Java only. An own-Geyser route stores bedrock
+ *  false (its Bedrock is not ours), so its edition follows the Java flag. */
 export function editionOf(b: Pick<ServerBedrock, 'routes'> | null, domain: string): Edition {
     const r = b?.routes.find(x => x.domain === domain);
     if (!r) return 'java';
+    if (r.mode === 'own') return r.java ? 'both' : 'bedrock';
     if (r.java && r.bedrock) return 'both';
     return r.bedrock ? 'bedrock' : 'java';
 }
 
 /** A route-only address's stored flags as an edition; no flags is Java only. */
-export function linkEdition(v: { java: boolean; bedrock: boolean } | undefined): Edition {
+export function linkEdition(v: { java: boolean; bedrock: boolean; mode?: 'own' } | undefined): Edition {
+    if (v?.mode === 'own') return v.java ? 'both' : 'bedrock';
     if (!v || !v.bedrock) return 'java';
     return v.java ? 'both' : 'bedrock';
+}
+
+export type BedrockMode = 'off' | 'edge' | 'own';
+
+/** Off: no Bedrock. Edge: Geyser at Dylaris. Own: the customer's Geyser. */
+export function modeOf(e: Edition, r: { mode?: 'own' } | undefined): BedrockMode {
+    if (r?.mode === 'own') return 'own';
+    return e === 'java' ? 'off' : 'edge';
+}
+
+/** Own Geyser is disabled with a reason where Core would refuse it; Off and Geyser at Dylaris keep their own rules. */
+export function modeOptions(ownOk: boolean, ownWhy: string): SegmentedOption<BedrockMode>[] {
+    return [
+        { id: 'off', label: 'Off', hint: 'No Bedrock players on this address.' },
+        { id: 'edge', label: 'Geyser at Dylaris', hint: 'Dylaris runs Geyser for you.' },
+        ownOk
+            ? { id: 'own', label: 'Own Geyser', hint: 'Bedrock players reach the Geyser you run yourself.' }
+            : { id: 'own', label: 'Own Geyser', hint: ownWhy, disabled: true },
+    ];
+}
+
+export const OWN_NEEDS_BYON = 'Your own Geyser needs a server on your own node. Use Geyser at Dylaris for this server.';
+
+/** What the Geyser target field starts with: Geyser next to the link, or as a plugin inside the server container. */
+export function defaultGeyserTarget(serverUuid?: string): string {
+    return serverUuid ? `mc_${serverUuid}:19132` : '127.0.0.1:19132';
+}
+
+/** The Geyser config.yml lines for this mode (design 6.8). trustedProxy is the
+ *  address the Geyser sees the link connect from. */
+export const BYON_PROXY_PLACEHOLDER = '<link container address>';
+
+export function geyserSnippet(trustedProxy: string): string {
+    return [
+        'bedrock:',
+        '  transport: nethernet',
+        '  signaling:',
+        '    mode: builtin',
+        '    # Leave https empty: the gateway cannot pass TLS through.',
+        '    builtin:',
+        '      https:',
+        "        certificate: ''",
+        "        private-key: ''",
+        "        password: ''",
+        '    # Ignored: the gateway rewrites the answer.',
+        '    advertise-addresses: []',
+        '    stun-discovery: false',
+        'advanced:',
+        '  bedrock:',
+        ...(trustedProxy === BYON_PROXY_PLACEHOLDER
+            ? ['    # Replace with the link container\'s IP on the Docker network it shares with this server.']
+            : []),
+        `    signaling-trusted-proxies: [${trustedProxy}]`,
+        '    prefer-signaling-proxy-address: true',
+        '    validate-bedrock-login: true',
+        '',
+    ].join('\n');
+}
+
+/** The refusal sentences Core's own-Geyser codes stand for. */
+const OWN_REFUSALS: Record<string, string> = {
+    bedrock_own_link_too_old: 'Update the link on your machine to use your own Geyser.',
+    bedrock_own_needs_byon: OWN_NEEDS_BYON,
+    bedrock_own_managed_gateway: 'With the managed gateway, run your own Geyser on your own public address. Dylaris does not put it behind its edge.',
+    geyser_target_invalid: 'That Geyser target is not allowed. Use host:port as described under the field.',
+};
+
+export function ownErrorText(body: { error?: string; message?: string; code?: string } | null | undefined, fallback: string): string {
+    const code = body?.code || '';
+    // geyser_target_invalid carries Core's own sentence, which says which target is allowed.
+    if (code !== 'geyser_target_invalid' && OWN_REFUSALS[code]) return OWN_REFUSALS[code];
+    return body?.message || (body?.error && !/^[a-z_]+$/.test(body.error) ? body.error : '') || OWN_REFUSALS[code] || fallback;
 }
 
 export function editionFlags(e: Edition): { java: boolean; bedrock: boolean } {
@@ -127,12 +202,15 @@ export async function changeEdition(serverId: number, domain: string, e: Edition
 /** changeEdition plus what the managed gateway adds to a success: whether
  *  the server must restart to load a new Floodgate key, and a warning when
  *  the key could not be handed to the node yet. */
-export async function saveEdition(serverId: number, domain: string, e: Edition):
+export async function saveEdition(serverId: number, domain: string, e: Edition, own?: { target: string }):
     Promise<{ error: string | null; restartRequired: boolean; warning: string }> {
     try {
-        const res = await setRouteEdition(serverId, domain, editionFlags(e));
+        const body: EditionBody = own
+            ? { java: e !== 'bedrock', mode: 'own', geyser_target: own.target }
+            : editionFlags(e);
+        const res = await setRouteEdition(serverId, domain, body);
         if (res?.success === false) {
-            return { error: refusalText(res, 'The route could not be changed.'), restartRequired: false, warning: '' };
+            return { error: own ? ownErrorText(res, 'The route could not be changed.') : refusalText(res, 'The route could not be changed.'), restartRequired: false, warning: '' };
         }
         return { error: null, restartRequired: !!res?.restartRequired, warning: res?.warning || '' };
     } catch {

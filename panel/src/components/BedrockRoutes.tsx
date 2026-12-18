@@ -9,8 +9,10 @@ import { toast } from '@/components/ui/Toast';
 import type { ServerBedrock } from '@/lib/api';
 import {
     addBlockedReason, bedrockDNSNote, bedrockTakenElsewhere, canAddBedrock, canAddBedrockTo, editionBlockedNote, editionOf,
-    editionOptions, floodgateLink, pausedNotice, saveEdition, type Edition,
+    BYON_PROXY_PLACEHOLDER, defaultGeyserTarget, editionOptions, floodgateLink, modeOf, OWN_NEEDS_BYON, pausedNotice,
+    saveEdition, type Edition,
 } from '@/lib/bedrock';
+import BedrockOwn from '@/components/BedrockOwn';
 import { useAppData } from '@/lib/AppDataContext';
 
 /**
@@ -107,11 +109,12 @@ function ManagedBedrockSummary({ bedrock, link }: { bedrock: ServerBedrock; link
 }
 
 /** The Java / Java + Bedrock / Bedrock choice on one existing route. */
-export function RouteEdition({ serverId, domain, bedrock, onChanged }: {
+export function RouteEdition({ serverId, serverUuid, domain, bedrock, onChanged }: {
     serverId: number;
+    serverUuid?: string;
     domain: string;
     bedrock: ServerBedrock;
-    onChanged: (domain: string, e: Edition) => void;
+    onChanged: (domain: string, e: Edition, own?: { target: string }) => void;
 }) {
     const current = editionOf(bedrock, domain);
     const { gatewayProvider } = useAppData();
@@ -125,6 +128,11 @@ export function RouteEdition({ serverId, domain, bedrock, onChanged }: {
     const ownNoteId = useId();
     const route = bedrock.routes.find(r => r.domain === domain);
     const dnsNote = route ? bedrockDNSNote(route) : null;
+    const isOwn = route?.mode === 'own';
+    const ownOk = !!bedrock.own_available;
+    const ownWhy = gatewayProvider === 'remote'
+        ? 'With the managed gateway, run your own Geyser on your own public address. Dylaris does not put it behind its edge.'
+        : OWN_NEEDS_BYON;
     const [busy, setBusy] = useState(false);
     const [slow, setSlow] = useState(false);
     const [error, setError] = useState('');
@@ -138,19 +146,26 @@ export function RouteEdition({ serverId, domain, bedrock, onChanged }: {
         return () => clearTimeout(t);
     }, [busy]);
 
-    const pick = async (next: Edition) => {
-        if (next === current || busy) return;
+    // own: keep the address on the customer's Geyser (the edition buttons only change Java and Bedrock-only);
+    // force: save even when the edition is unchanged, to switch the mode.
+    const save = async (next: Edition, own?: { target: string }, force = false): Promise<string | null> => {
+        if ((next === current && !force) || busy) return null;
         setError('');
         setWarning('');
         setBusy(true);
-        const res = await saveEdition(serverId, domain, next);
+        const res = await saveEdition(serverId, domain, next, own);
         setBusy(false);
-        if (res.error) { setError(res.error); return; }
+        if (res.error) return res.error;
         // Only the managed gateway sends these: a new key, or one not yet on the node.
         setRestartNote(res.restartRequired);
         setWarning(res.warning);
-        onChanged(domain, next);
-        toast(next === 'java' ? `${domain}: Java only.` : next === 'both' ? `${domain}: Java and Bedrock.` : `${domain}: Bedrock only.`);
+        onChanged(domain, next, own);
+        toast(own ? `${domain}: your own Geyser.` : next === 'java' ? `${domain}: Java only.` : next === 'both' ? `${domain}: Java and Bedrock.` : `${domain}: Bedrock only.`);
+        return null;
+    };
+    const pick = async (next: Edition) => {
+        const err = await save(next, isOwn && next !== 'java' ? { target: route?.geyser_target ?? '' } : undefined);
+        if (err) setError(err);
     };
 
     const notice = pausedNotice(current, bedrock.active);
@@ -166,6 +181,22 @@ export function RouteEdition({ serverId, domain, bedrock, onChanged }: {
                 {current !== 'java' && !bedrock.active && <Badge variant="warning">Bedrock paused</Badge>}
                 {slow && <Loader2 size={14} className="animate-spin text-(--base-06)" aria-hidden="true" />}
             </span>
+            <BedrockOwn
+                domain={domain}
+                mode={modeOf(current, route)}
+                target={route?.geyser_target}
+                defaultTarget={defaultGeyserTarget(serverUuid)}
+                targetHelp={`Geyser runs inside this server as a plugin, so the target is its container: mc_${serverUuid ?? '<server id>'}:<port>.`}
+                trustedProxy={BYON_PROXY_PLACEHOLDER}
+                ownOk={ownOk}
+                ownWhy={ownWhy}
+                busy={busy}
+                onMode={async m => {
+                    const err = await save(m === 'off' ? 'java' : current === 'java' ? 'both' : current, undefined, true);
+                    if (err) setError(err);
+                }}
+                onSaveOwn={target => save(current === 'java' ? 'both' : current, { target }, true)}
+            />
             {blockedNote && <p id={ownNoteId} className="text-xs text-(--base-06)">{blockedNote}</p>}
             {dnsNote && (
                 <p className={`text-xs ${route?.dnsStatus && route.dnsStatus !== 'ok' ? 'text-(--warning-light)' : 'text-(--base-06)'}`} role="status">

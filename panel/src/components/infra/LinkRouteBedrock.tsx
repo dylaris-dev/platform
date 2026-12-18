@@ -6,7 +6,8 @@ import Segmented from '@/components/ui/Segmented';
 import { Badge } from '@/components/ui/Badge';
 import { toast } from '@/components/ui/Toast';
 import { downloadLinkRouteFloodgateKey, setLinkRouteBedrock, type LinkRouteBedrock as View } from '@/lib/api';
-import { bedrockDNSNote, editionFlags, editionOptions, linkEdition, pausedNotice, type Edition } from '@/lib/bedrock';
+import BedrockOwn from '@/components/BedrockOwn';
+import { bedrockDNSNote, defaultGeyserTarget, editionFlags, editionOptions, linkEdition, modeOf, ownErrorText, pausedNotice, type Edition } from '@/lib/bedrock';
 
 /**
  * Java / Java + Bedrock / Bedrock for one route-only address, one block in the
@@ -39,23 +40,31 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
     // must always be able to take it away again.
     if (!canAdd && current === 'java') return null;
 
-    const pick = async (next: Edition) => {
-        if (next === current || busy) return;
+    // own: the address is (or becomes) the customer's Geyser; force saves an unchanged edition to switch the mode.
+    const save = async (next: Edition, own?: { target: string }, force = false): Promise<string | null> => {
+        if ((next === current && !force) || busy) return null;
         setError('');
         setBusy(true);
         try {
-            const res = await setLinkRouteBedrock(domain, editionFlags(next));
+            const res = await setLinkRouteBedrock(domain, own
+                ? { java: next !== 'bedrock', mode: 'own', geyser_target: own.target }
+                : editionFlags(next));
             if (res?.success === false || !res?.bedrock) {
-                setError(res?.message || res?.error || 'The route could not be changed.');
-                return;
+                const fallback = 'The route could not be changed.';
+                return own ? ownErrorText(res, fallback) : res?.message || res?.error || fallback;
             }
             onSaved({ ...res.bedrock, refusal: bedrock?.refusal });
-            toast(next === 'java' ? `${domain}: Java only.` : next === 'both' ? `${domain}: Java and Bedrock.` : `${domain}: Bedrock only.`);
+            toast(own ? `${domain}: your own Geyser.` : next === 'java' ? `${domain}: Java only.` : next === 'both' ? `${domain}: Java and Bedrock.` : `${domain}: Bedrock only.`);
+            return null;
         } catch {
-            setError('The request could not be sent.');
+            return 'The request could not be sent.';
         } finally {
             setBusy(false);
         }
+    };
+    const pick = async (next: Edition) => {
+        const err = await save(next, bedrock?.mode === 'own' && next !== 'java' ? { target: bedrock.geyser_target ?? '' } : undefined);
+        if (err) setError(err);
     };
 
     const download = async () => {
@@ -82,13 +91,29 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
                 {current !== 'java' && !active && <Badge variant="warning">Bedrock paused</Badge>}
                 {slow && <Loader2 size={14} className="animate-spin text-(--base-06)" aria-hidden="true" />}
             </span>
+            <BedrockOwn
+                domain={domain}
+                mode={modeOf(current, bedrock)}
+                target={bedrock?.geyser_target}
+                defaultTarget={defaultGeyserTarget()}
+                targetHelp="Where your Geyser listens, for signaling and media on the same port: 127.0.0.1:<port> on the machine of this link, or a host listed in the link's LINK_ALLOWED_TARGETS."
+                trustedProxy="127.0.0.1"
+                ownOk
+                ownWhy=""
+                busy={busy}
+                onMode={async m => {
+                    const err = await save(m === 'off' ? 'java' : current === 'java' ? 'both' : current, undefined, true);
+                    if (err) setError(err);
+                }}
+                onSaveOwn={target => save(current === 'java' ? 'both' : current, { target }, true)}
+            />
             {dnsNote && (
                 <p className={`text-xs ${bedrock?.dns_status !== 'ok' ? 'text-(--warning-light)' : 'text-(--base-06)'}`} role="status">
                     {dnsNote}
                 </p>
             )}
             {notice && <p className="text-xs text-(--warning-light)">{notice}</p>}
-            {current !== 'java' && bedrock?.has_key && (
+            {current !== 'java' && bedrock?.has_key && bedrock.mode !== 'own' && (
                 <div className="space-y-1.5 text-xs text-(--base-06)">
                     <p>
                         Install{' '}

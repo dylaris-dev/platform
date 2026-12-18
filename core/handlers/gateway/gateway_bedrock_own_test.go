@@ -207,3 +207,16 @@ func TestSetLinkRouteBedrockOwn(t *testing.T) {
 		t.Fatalf("leave: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGetServerBedrockOwnAvailable(t *testing.T) {
+	for _, byon := range []bool{false, true} {
+		e, bs := newBedrockSwitch(t)
+		bs.byon = byon
+		_, out := bedrockCall(e, http.MethodGet, "", false)
+		v, _ := out["bedrock"].(map[string]interface{})
+		// Absent (omitempty) reads as false, so local mode bytes stay as they were.
+		if got, _ := v["own_available"].(bool); got != byon {
+			t.Fatalf("byon %v: own_available %v", byon, v["own_available"])
+		}
+	}
+}

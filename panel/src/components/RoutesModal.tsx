@@ -24,7 +24,7 @@ interface RoutesModalProps {
     serverId: number;
     serverName: string;
     /** For the real-player-IP switch: its current value, software and node class; and its owner. */
-    server?: Pick<Server, 'installerType' | 'nodeKind' | 'proxyProtocol' | 'ownerId' | 'role'>;
+    server?: Pick<Server, 'uuid' | 'installerType' | 'nodeKind' | 'proxyProtocol' | 'ownerId' | 'role'>;
     onClose: () => void;
     onRoutesChanged?: (routes: GatewayRoute[]) => void;
 }
@@ -127,7 +127,7 @@ export default function RoutesModal({ serverId, serverName, server, onClose, onR
     const bedrockShown = !!bedrock && showBedrock(bedrock, routes.map(r => r.domain));
 
     // Mirrors what Core stored: Java only has no row.
-    const editionSaved = (domain: string, e: Edition) => {
+    const editionSaved = (domain: string, e: Edition, own?: { target: string }) => {
         // An add has just stored a fresh DNS check that the PUT answer does
         // not carry; without a re-read the line under it keeps the old state.
         const added = e !== 'java' && !bedrock?.routes.some(r => r.domain === domain && r.bedrock);
@@ -141,7 +141,10 @@ export default function RoutesModal({ serverId, serverName, server, onClose, onR
             // An own-domain address stays listed with its DNS state, as Core lists it.
             const old = prev.routes.find(r => r.domain === domain);
             const routes = prev.routes.filter(r => r.domain !== domain);
-            if (e !== 'java' || old?.ownDomain) routes.push({ ...old, domain, ...editionFlags(e) });
+            // An own-Geyser address stores bedrock false and says so with mode/geyser_target, as Core lists it.
+            if (e !== 'java' || old?.ownDomain) {
+                routes.push({ ...old, domain, ...editionFlags(e), ...(own ? { bedrock: false, mode: 'own', geyser_target: own.target } : { mode: undefined, geyser_target: undefined }) });
+            }
             return { ...prev, routes, enabled: routes.some(r => r.bedrock) };
         });
     };
@@ -314,7 +317,7 @@ export default function RoutesModal({ serverId, serverName, server, onClose, onR
                                                 {route.link_name && <> &middot; Link: {route.link_name}</>}
                                             </div>
                                             {bedrockShown && bedrock && (
-                                                <RouteEdition serverId={serverId} domain={route.domain} bedrock={bedrock} onChanged={editionSaved} />
+                                                <RouteEdition serverId={serverId} serverUuid={server?.uuid} domain={route.domain} bedrock={bedrock} onChanged={editionSaved} />
                                             )}
                                         </div>
                                     </div>

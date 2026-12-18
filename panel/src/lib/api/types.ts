@@ -1420,6 +1420,8 @@ export const setServerVoiceName = (serverId: number, name: string): Promise<Voic
 export interface BedrockRouteEdition {
     domain: string; java: boolean; bedrock: boolean; ownDomain?: boolean;
     dnsStatus?: string; dnsCheckedAt?: string | null; dnsFailingSince?: string | null;
+    /** Core sends `mode` only for "own" (the customer's Geyser); absent is Geyser at Dylaris or off, told apart by `bedrock`. */
+    mode?: 'own'; geyser_target?: string;
 }
 export interface ServerBedrock {
     enabled: boolean;
@@ -1429,6 +1431,8 @@ export interface ServerBedrock {
     refusal?: string;
     address: string;
     loader: 'plugins' | 'mods';
+    /** True only when the server's node is the customer's own and no managed gateway is active; absent is false. */
+    own_available?: boolean;
     routes: BedrockRouteEdition[];
 }
 type BedrockResult = { success?: boolean; bedrock?: ServerBedrock; message?: string; error?: string; code?: string };
@@ -1440,7 +1444,9 @@ type RouteEditionResult = {
     success?: boolean; route?: BedrockRouteEdition; restartRequired?: boolean; warning?: string;
     message?: string; error?: string; code?: string;
 };
-export const setRouteEdition = (serverId: number, domain: string, e: { java: boolean; bedrock: boolean }): Promise<RouteEditionResult> =>
+/** `mode: 'own'` takes no `bedrock`; absent mode is Geyser at Dylaris. */
+export type EditionBody = { java: boolean; bedrock?: boolean; mode?: 'edge' | 'own'; geyser_target?: string };
+export const setRouteEdition = (serverId: number, domain: string, e: EditionBody): Promise<RouteEditionResult> =>
     fetchAPI(`/servers/${serverId}/bedrock/routes`, { method: 'PUT', body: JSON.stringify({ domain, ...e }) });
 
 // Admin voice overview (Infrastructure > Voice). Bytes are for the period.
@@ -1579,6 +1585,7 @@ export interface LinkRouteVoice {
  *  dns_*: the last stored DNS check of an own-domain address, "" / null otherwise and from an older Core. */
 export interface LinkRouteBedrock {
     java: boolean; bedrock: boolean; has_key: boolean; refusal?: string;
+    mode?: 'own'; geyser_target?: string;
     dns_status?: string; dns_checked_at?: string | null; dns_failing_since?: string | null;
 }
 export interface CreateLinkRouteRequest extends CreateRouteRequest {
@@ -1592,7 +1599,7 @@ export const deleteLinkRoute = (domain: string) =>
     fetchAPI(`/gateway/link-routes/${encodeURIComponent(domain)}`, { method: 'DELETE' });
 export const setLinkRouteProxyProtocol = (domain: string, enabled: boolean): Promise<{ success?: boolean; proxyProtocol?: boolean; message?: string; error?: string; code?: string }> =>
     fetchAPI(`/gateway/link-routes/${encodeURIComponent(domain)}/proxy-protocol`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
-export const setLinkRouteBedrock = (domain: string, e: { java: boolean; bedrock: boolean }): Promise<{ success?: boolean; bedrock?: LinkRouteBedrock; message?: string; error?: string; code?: string }> =>
+export const setLinkRouteBedrock = (domain: string, e: EditionBody): Promise<{ success?: boolean; bedrock?: LinkRouteBedrock; message?: string; error?: string; code?: string }> =>
     fetchAPI(`/gateway/link-routes/${encodeURIComponent(domain)}/bedrock`, { method: 'PUT', body: JSON.stringify(e) });
 /**
  * Saves the address's Floodgate key as key.pem. Through fetch, because the API

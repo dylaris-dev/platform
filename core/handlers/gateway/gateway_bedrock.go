@@ -52,6 +52,9 @@ type bedrockView struct {
 	Refusal   string `json:"refusal,omitempty"`
 	Address   string `json:"address"`
 	Loader    string `json:"loader"`
+	// OwnAvailable: the server's node is the customer's own (BYON) and no managed
+	// gateway is active, so the own-Geyser mode would be admitted.
+	OwnAvailable bool `json:"own_available,omitempty"`
 	// Routes lists the routes that differ from Java only, and in local mode
 	// also the own-domain routes, so their DNS state can be shown.
 	Routes []bedrockRouteView `json:"routes"`
@@ -197,6 +200,9 @@ func (h *GatewayHandler) GetServerBedrock(w http.ResponseWriter, r *http.Request
 		Active: services.BedrockActive(r.Context(), h.d.FeatureFlags), Allowed: h.bedrockAllowed(r),
 		Available: refusal == "", Refusal: refusal, Address: addr,
 		Loader: modcompat.DefaultTargetDirForLoader(srv.InstallerType), Routes: []bedrockRouteView{},
+	}
+	if node, nerr := h.d.Store.GetNodeByID(srv.NodeID); nerr == nil && node != nil {
+		v.OwnAvailable = node.OwnerID != nil
 	}
 	isOwn := make(map[string]bool, len(own))
 	for _, d := range own {

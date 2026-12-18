@@ -6,6 +6,7 @@ import {
     addBlockedReason, canAddBedrock, changeEdition, editionFlags, editionOf, editionOptions,
     floodgateLink, linkEdition, pausedNotice, showBedrock, bedrockTakenElsewhere, saveEdition,
     editionBlockedNote, canAddBedrockTo, bedrockDNSNote,
+    modeOf, modeOptions, defaultGeyserTarget, geyserSnippet, ownErrorText, OWN_NEEDS_BYON,
 } from './bedrock';
 import { fmtDate, fmtDateTime } from './time';
 
@@ -214,5 +215,44 @@ describe('bedrockDNSNote', () => {
         ['route-only from an older Core', { java: true, bedrock: true, has_key: true }, null],
     ] as const)('%s', (_name, r, want) => {
         expect(bedrockDNSNote(r)).toBe(want);
+    });
+});
+
+describe('own Geyser', () => {
+    it('reads an own route by its Java flag, not its (false) bedrock flag', () => {
+        const r = (java: boolean) => ({ routes: [{ domain: 'a', java, bedrock: false, mode: 'own' as const, geyser_target: 'x:1' }] });
+        expect(editionOf(r(true), 'a')).toBe('both');
+        expect(editionOf(r(false), 'a')).toBe('bedrock');
+        expect(linkEdition({ java: false, bedrock: false, mode: 'own' })).toBe('bedrock');
+        expect(modeOf('both', { mode: 'own' })).toBe('own');
+        expect(modeOf('both', {})).toBe('edge');
+        expect(modeOf('java', undefined)).toBe('off');
+    });
+    it('prefills the target by where Geyser runs', () => {
+        expect(defaultGeyserTarget()).toBe('127.0.0.1:19132');
+        expect(defaultGeyserTarget('u-1')).toBe('mc_u-1:19132');
+    });
+    it('sends mode own with the target and no bedrock flag', async () => {
+        set.mockResolvedValue({ success: true });
+        await saveEdition(7, 'a.example.com', 'bedrock', { target: '127.0.0.1:19132' });
+        expect(set).toHaveBeenCalledWith(7, 'a.example.com', { java: false, mode: 'own', geyser_target: '127.0.0.1:19132' });
+    });
+    it('maps the own codes to clear messages', async () => {
+        expect(ownErrorText({ code: 'bedrock_own_link_too_old', message: 'x' }, 'f')).toBe('Update the link on your machine to use your own Geyser.');
+        expect(ownErrorText({ code: 'geyser_target_invalid', message: 'Use 127.0.0.1:port.' }, 'f')).toBe('Use 127.0.0.1:port.');
+        set.mockResolvedValue({ success: false, code: 'bedrock_own_needs_byon', message: 'raw' });
+        expect((await saveEdition(7, 'a', 'both', { target: 'x:1' })).error).toBe(OWN_NEEDS_BYON);
+    });
+    it('disables only Own Geyser, with the reason', () => {
+        const o = modeOptions(false, 'why');
+        expect(o.map(x => [x.id, !!x.disabled])).toEqual([['off', false], ['edge', false], ['own', true]]);
+        expect(o[2].hint).toBe('why');
+    });
+    it('keeps the snippet to the 6.8 settings', () => {
+        const s = geyserSnippet('127.0.0.1');
+        for (const k of ['transport: nethernet', 'mode: builtin', 'stun-discovery: false', 'advertise-addresses: []',
+            'signaling-trusted-proxies: [127.0.0.1]', 'prefer-signaling-proxy-address: true', 'validate-bedrock-login: true']) {
+            expect(s).toContain(k);
+        }
     });
 });
