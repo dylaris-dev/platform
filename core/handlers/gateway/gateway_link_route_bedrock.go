@@ -289,6 +289,10 @@ func (h *GatewayHandler) setLinkRouteOwn(ctx context.Context, w http.ResponseWri
 		return
 	}
 	if prior == nil || services.BedrockSetting(prior.Bedrock, prior.Mode) != services.BedrockModeOwn {
+		if !h.d.FeatureFlags.BedrockOwnEnabled(r.Context()) {
+			httpx.SendJSONErrorCode(w, bedrockOwnDisabled, "bedrock_own_disabled", http.StatusConflict)
+			return
+		}
 		if !h.bedrockAddAllowed(w, r, rt) {
 			return
 		}

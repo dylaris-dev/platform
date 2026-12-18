@@ -27,6 +27,9 @@ type bedrockSwitchStore struct {
 	settingErr error
 	// byon makes the server's node a customer's own (OwnerID set).
 	byon bool
+	// ownOff turns the bedrock.own_enabled operator setting off (the fixtures
+	// have it on, the production default is off).
+	ownOff bool
 	// ownCalls records SetRouteEditionOwn; links record SetLinkRouteEditionOwn.
 	ownCalls []ownCall
 }
@@ -71,6 +74,12 @@ func (f *bedrockSwitchStore) ListLinkRouteEditions() ([]store.LinkRouteEdition, 
 func (f *bedrockSwitchStore) GetSetting(k string) (string, error) {
 	if k == services.BedrockSettingKey {
 		return f.audience, f.settingErr
+	}
+	if k == services.BedrockOwnSettingKey {
+		if f.ownOff {
+			return "false", nil
+		}
+		return "true", nil
 	}
 	return f.voiceSwitchStore.GetSetting(k)
 }

@@ -26,10 +26,12 @@ type bedrockFakeStore struct {
 	eds     []store.RouteEdition
 	links   []store.LinkRouteEdition
 	checks  map[string]store.AddressDNSCheck
+	// checksErr fails the DNS-check read of the own publication.
+	checksErr error
 }
 
 func (f *bedrockFakeStore) GetAddressDNSChecks([]string) (map[string]store.AddressDNSCheck, error) {
-	return f.checks, nil
+	return f.checks, f.checksErr
 }
 
 func (f *bedrockFakeStore) ListLinkRouteEditions() ([]store.LinkRouteEdition, error) {

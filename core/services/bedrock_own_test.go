@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"dylaris-core/store"
@@ -225,5 +226,56 @@ func TestPublishEditionsOwnBadTargetPortIsSkipped(t *testing.T) {
 	}
 	if mr.Exists(BedrockOwnKey) || mr.Exists(ServerBedrockMediaKey("uuid-7")) {
 		t.Errorf("a bad target was published: %v", mr.Keys())
+	}
+}
+
+// An error in the own publication must not block the normal editions, and the
+// own state published before stays as it was.
+func TestPublishEditionsOwnErrorKeepsNormalEditionsAndOwnState(t *testing.T) {
+	ctx := context.Background()
+	mr, rdb := newVoiceRedis(t)
+	fs := newBedrockFake()
+	key := bytes.Repeat([]byte{0xcd}, 32)
+	const uuid = "uuid-7"
+	fs.eds = []store.RouteEdition{
+		{Domain: "own.example.com", ServerID: 7, ServerUUID: uuid, Java: true, Mode: BedrockModeOwn, GeyserTarget: "mc_" + uuid + ":19132", MediaKey: key},
+	}
+	svc := NewBedrockService(fs, rdb)
+	if err := svc.PublishEditions(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	before, nodeBefore := mr.HGet(BedrockOwnKey, "own.example.com"), mr.Exists(ServerBedrockMediaKey(uuid))
+	if before == "" || !nodeBefore {
+		t.Fatalf("setup: own state missing (%q, %v)", before, nodeBefore)
+	}
+	// An edge route appears and the DNS-check read fails.
+	fs.eds = append(fs.eds, store.RouteEdition{Domain: "edge.example.com", ServerID: 8, ServerUUID: "uuid-8", Java: true, Bedrock: true, Mode: BedrockModeEdge})
+	fs.checksErr = errors.New("db down")
+	if err := svc.PublishEditions(ctx, true); err != nil {
+		t.Fatalf("an own error failed the publish: %v", err)
+	}
+	if got := mr.HGet(RouteEditionsKey, "edge.example.com"); got != "both" {
+		t.Errorf("edge editions = %q, want both", got)
+	}
+	if got := mr.HGet(BedrockOwnKey, "own.example.com"); got != before {
+		t.Errorf("own field changed on error: %q", got)
+	}
+	if !mr.Exists(ServerBedrockMediaKey(uuid)) {
+		t.Error("own node key deleted on error")
+	}
+}
+
+type ownSettingStore struct {
+	store.Store
+	val string
+}
+
+func (s ownSettingStore) GetSetting(string) (string, error) { return s.val, nil }
+
+func TestBedrockOwnEnabledDefaultsOff(t *testing.T) {
+	for val, want := range map[string]bool{"": false, "garbage": false, "false": false, "true": true} {
+		if got := NewFeatureFlags(ownSettingStore{val: val}).BedrockOwnEnabled(context.Background()); got != want {
+			t.Errorf("setting %q = %v, want %v", val, got, want)
+		}
 	}
 }

@@ -66,6 +66,9 @@ type featureSettingsPayload struct {
 	// VoiceChat is the global scope of the voice chat permission; role, user
 	// and server rows in voice_permissions override it.
 	VoiceChat *bool `json:"voiceChat"`
+	// BedrockOwn lets customers switch a route to their own Geyser (Mode B).
+	// Off until the gateway side is live. No panel control yet: set by API.
+	BedrockOwn *bool `json:"bedrockOwn"`
 	// NO metrics flag here, deliberately. Long-term statistics are switched on
 	// by MetricsDBHandler, together with the database they record into, because
 	// those two are one decision: the resolution is fixed at the moment
@@ -173,6 +176,7 @@ func (h *FeatureSettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		RouteOnly:             boolPtr(h.d.FeatureFlags.IsRouteOnlyEnabled(r.Context())),
 		ProxyProtocol:         boolPtr(h.d.FeatureFlags.IsProxyProtocolEnabled(r.Context())),
 		VoiceChat:             boolPtr(h.d.FeatureFlags.IsVoiceChatEnabled(r.Context())),
+		BedrockOwn:            boolPtr(h.d.FeatureFlags.BedrockOwnEnabled(r.Context())),
 		UserAPIKeys:           boolPtr(h.d.FeatureFlags.UserAPIKeysEnabled(r.Context())),
 		UserAPIKeyAllowedCaps: &caps,
 	}
@@ -337,6 +341,7 @@ func (h *FeatureSettingsHandler) Set(w http.ResponseWriter, r *http.Request) {
 		{"apikeys_user_enabled", pick(req.UserAPIKeys, false), req.UserAPIKeys != nil, "userApiKeys"},
 		{services.ProxyProtocolSettingKey, pick(req.ProxyProtocol, false), req.ProxyProtocol != nil, "proxyProtocol"},
 		{services.VoiceChatSettingKey, pick(req.VoiceChat, false), req.VoiceChat != nil, "voiceChat"},
+		{services.BedrockOwnSettingKey, pick(req.BedrockOwn, false), req.BedrockOwn != nil, "bedrockOwn"},
 	}
 	for _, kv := range writes {
 		if !kv.send {

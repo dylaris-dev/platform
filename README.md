@@ -290,6 +290,13 @@ your Core ---+ HTTPS: routes, link kits, usage
   and puts it where the node reads it; the node writes `key.pem` at the next
   start, so restart the server once. Floodgate must be installed; there is no
   key download in this mode. Taking Bedrock off is never refused.
+- **Bedrock, own Geyser (Mode B).** Gated by the operator setting `bedrock.own_enabled`
+  (settings table, default off; `PUT /api/admin/settings/features` with
+  `{"bedrockOwn": true}`, no panel control). While off, switching an address to
+  "own" is refused with 409 `bedrock_own_disabled` and `own_available` is false,
+  so the panel hides the option. Addresses that are already own keep publishing
+  and can still be edited or left. Turn it on only after the gateway router and
+  edge listener are live (spec 6.10).
 - **Own domains and voice / Bedrock.** Voice chat works on an own-domain
   address: the provider checks the domain's DNS and answers the name the voice
   mod is told (its regional voice name), which Core stores and writes into the

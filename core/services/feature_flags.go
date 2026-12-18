@@ -198,6 +198,17 @@ func (f *FeatureFlags) BedrockAudience(ctx context.Context) string {
 	return "off"
 }
 
+// BedrockOwnSettingKey gates Mode B (the customer's own Geyser behind our
+// edge). Default off: admission of mode own is refused and the panel hides the
+// option until the gateway side (router, edge listener) is live. Rows that are
+// already own keep publishing whatever this says.
+const BedrockOwnSettingKey = "bedrock.own_enabled"
+
+// BedrockOwnEnabled is that setting; unset or unparseable reads as off.
+func (f *FeatureFlags) BedrockOwnEnabled(ctx context.Context) bool {
+	return f != nil && f.Get(ctx, BedrockOwnSettingKey, false)
+}
+
 // BedrockAudienceChecked is BedrockAudience, except that a read which FAILED
 // (as opposed to a setting never saved) is an error instead of "off", so a
 // caller can tell "turned off" from "could not check".

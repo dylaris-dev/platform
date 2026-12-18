@@ -205,7 +205,7 @@ func (h *GatewayHandler) GetServerBedrock(w http.ResponseWriter, r *http.Request
 		// Own Geyser stays unavailable rather than failing the whole view.
 		log.Printf("bedrock: server %d: node %d: %v", srv.ID, srv.NodeID, nerr)
 	} else {
-		v.OwnAvailable = node.OwnerID != nil
+		v.OwnAvailable = node.OwnerID != nil && h.d.FeatureFlags.BedrockOwnEnabled(r.Context())
 	}
 	isOwn := make(map[string]bool, len(own))
 	for _, d := range own {
@@ -393,6 +393,7 @@ func (h *GatewayHandler) SetRouteEdition(w http.ResponseWriter, r *http.Request)
 
 const (
 	bedrockOwnManaged   = "With the managed gateway, run your own Geyser on your own public address. Dylaris does not put it behind its edge."
+	bedrockOwnDisabled  = "Your own Geyser is not available on this platform yet."
 	bedrockOwnNeedsBYON = "Your own Geyser is available for servers on your own node and for route-only addresses. Use Geyser at Dylaris for this server."
 )
 
@@ -418,6 +419,10 @@ func (h *GatewayHandler) admitServerOwn(w http.ResponseWriter, r *http.Request, 
 	}
 	if !adding {
 		return true
+	}
+	if !h.d.FeatureFlags.BedrockOwnEnabled(r.Context()) {
+		httpx.SendJSONErrorCode(w, bedrockOwnDisabled, "bedrock_own_disabled", http.StatusConflict)
+		return false
 	}
 	if allowed, err := h.bedrockAllowedChecked(r); err != nil {
 		bedrockSettingUnreadable(w, err)

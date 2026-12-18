@@ -220,3 +220,45 @@ func TestGetServerBedrockOwnAvailable(t *testing.T) {
 		}
 	}
 }
+
+// bedrock.own_enabled off: Mode B is invisible and cannot be added, but an
+// address that is already own can still be edited and left.
+func TestBedrockOwnOperatorSwitch(t *testing.T) {
+	e, bs := newBedrockSwitch(t)
+	bs.byon, bs.ownOff = true, true
+	rec, _ := bedrockCall(e, http.MethodPut, ownBody(true, "mc_srv-7:19132"), false)
+	if rec.Code != 409 || errCode(rec) != "bedrock_own_disabled" || len(bs.ownCalls) != 0 {
+		t.Fatalf("server, off: %d %s", rec.Code, rec.Body.String())
+	}
+	_, out := bedrockCall(e, http.MethodGet, "", false)
+	if v, _ := out["bedrock"].(map[string]interface{}); v["own_available"] == true {
+		t.Fatalf("own_available while off: %v", v["own_available"])
+	}
+	bs.ownOff = false
+	if rec, _ = bedrockCall(e, http.MethodPut, ownBody(true, "mc_srv-7:19132"), false); rec.Code != 200 {
+		t.Fatalf("server, on: %d %s", rec.Code, rec.Body.String())
+	}
+	_, out = bedrockCall(e, http.MethodGet, "", false)
+	if v, _ := out["bedrock"].(map[string]interface{}); v["own_available"] != true {
+		t.Fatalf("own_available while on: %v", v["own_available"])
+	}
+	// Switched off again: the existing own row can still be edited.
+	bs.ownOff = true
+	if rec, _ = bedrockCall(e, http.MethodPut, ownBody(false, "mc_srv-7:19133"), false); rec.Code != 200 {
+		t.Fatalf("edit existing while off: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSetLinkRouteBedrockOwnOperatorSwitch(t *testing.T) {
+	e, ls := newLinkBedrock(t)
+	e.mr.Set("online_link:tok", `{"caps":["bedrock-own"]}`)
+	ls.ownOff = true
+	rec := linkCall(e, e.h.SetLinkRouteBedrock, http.MethodPut, linkDomain, linkOwnBody(true, "127.0.0.1:19132"), "owner-1", false)
+	if rec.Code != 409 || errCode(rec) != "bedrock_own_disabled" || len(ls.ownCalls) != 0 {
+		t.Fatalf("off: %d %s", rec.Code, rec.Body.String())
+	}
+	ls.ownOff = false
+	if rec = linkCall(e, e.h.SetLinkRouteBedrock, http.MethodPut, linkDomain, linkOwnBody(true, "127.0.0.1:19132"), "owner-1", false); rec.Code != 200 {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body.String())
+	}
+}

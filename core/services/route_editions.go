@@ -137,17 +137,21 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 			fields = append(fields, r.Domain, v)
 		}
 	}
+	// The own part is best effort: an error in it must not hold back the normal
+	// editions, which are already decided. On an error the own state in Redis
+	// stays as it was (no keys are deleted) until the next publish.
 	ownFields, nodeKeys, err := b.ownPublication(ctx, own)
-	if err != nil {
-		return err
+	ownOK := err == nil
+	if !ownOK {
+		log.Printf("bedrock own: publication skipped, last own state kept: %v", err)
 	}
 	// Server keys of servers that were own before and are not now. Read before
-	// the MULTI so a scan error leaves everything as it was.
+	// the MULTI so a scan error leaves them as they were.
 	var stale []string
-	if b.redis != nil {
+	if ownOK && b.redis != nil {
 		old, err := scanKeysErr(ctx, b.redis, "dylaris:server:*:bedrock")
 		if err != nil {
-			return err
+			log.Printf("bedrock own: stale node keys not removed: %v", err)
 		}
 		for _, k := range old {
 			if _, keep := nodeKeys[k]; !keep {
@@ -160,12 +164,14 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 	if len(fields) > 0 {
 		pipe.HSet(ctx, RouteEditionsKey, fields...)
 	}
-	pipe.Del(ctx, BedrockOwnKey)
-	if len(ownFields) > 0 {
-		pipe.HSet(ctx, BedrockOwnKey, ownFields...)
-	}
-	for k, v := range nodeKeys {
-		pipe.Set(ctx, k, v, 0)
+	if ownOK {
+		pipe.Del(ctx, BedrockOwnKey)
+		if len(ownFields) > 0 {
+			pipe.HSet(ctx, BedrockOwnKey, ownFields...)
+		}
+		for k, v := range nodeKeys {
+			pipe.Set(ctx, k, v, 0)
+		}
 	}
 	if len(stale) > 0 {
 		pipe.Del(ctx, stale...)
