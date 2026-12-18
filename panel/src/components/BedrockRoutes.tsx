@@ -165,6 +165,7 @@ export function RouteEdition({ serverId, serverUuid, domain, bedrock, onChanged 
         return null;
     };
     const pick = async (next: Edition) => {
+        if (busy) return; // clicks while a save runs are ignored, as before
         const err = await save(next, isOwn && next !== 'java' ? { target: route?.geyser_target ?? '' } : undefined);
         if (err) setError(err);
     };

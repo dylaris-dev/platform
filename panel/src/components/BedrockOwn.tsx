@@ -6,7 +6,7 @@ import { Input } from '@ui-sdk/react/input';
 import Callout from '@/components/server/Callout';
 import Segmented from '@/components/ui/Segmented';
 import { Snippet } from '@/components/infra/DeployKit';
-import { geyserSnippet, modeOptions, type BedrockMode, type Edition } from '@/lib/bedrock';
+import { geyserSnippet, modeOptions, ownTag, type BedrockMode, type Edition } from '@/lib/bedrock';
 
 /**
  * Geyser at Dylaris / Own Geyser for an address whose edition includes Bedrock
@@ -14,13 +14,19 @@ import { geyserSnippet, modeOptions, type BedrockMode, type Edition } from '@/li
  * host (`onEdge`); Own Geyser opens the target field and the config snippet,
  * and only a saved target makes it so (`onSaveOwn` answers the error, or null).
  *
- * The shown choice comes from `mode` and `edition`; an unsaved pick is kept
- * with the props it was made under, so any change of them drops it.
+ * The shown choice comes from `mode` and `edition`. The stateful part is keyed
+ * by ownTag, so any change of them remounts it: an unsaved pick, target draft
+ * or error never outlives the state it was made under.
  *
  * trustedProxies: the addresses the customer's Geyser sees the link connect
  * from: 127.0.0.1 next to the link, Docker's address pools on a BYON node.
  */
-export default function BedrockOwn({ domain, edition, mode, target, defaultTarget, targetHelp, trustedProxies, ownOk, ownWhy, busy, onEdge, onSaveOwn }: {
+export default function BedrockOwn(props: OwnProps) {
+    if (props.edition === 'java') return null;
+    return <OwnInner key={ownTag(props.edition, props.mode, props.target)} {...props} />;
+}
+
+type OwnProps = {
     domain: string;
     edition: Edition;
     mode: BedrockMode;
@@ -33,16 +39,11 @@ export default function BedrockOwn({ domain, edition, mode, target, defaultTarge
     busy: boolean;
     onEdge: () => void;
     onSaveOwn: (target: string) => Promise<string | null>;
-}) {
-    // Unsaved state is tagged with the props it was made under: a saved change or a re-read
-    // that changes them makes it stale at once, so the control never contradicts the stored state.
-    const tag = `${edition}|${mode}|${target ?? ''}`;
-    const [pending, setPending] = useState<{ tag: string; own: boolean; target: string | null }>({ tag: '', own: false, target: null });
-    const live = pending.tag === tag ? pending : { tag, own: false, target: null };
-    const wantOwn = live.own;
-    const draft = live.target;
-    const setWantOwn = (own: boolean) => setPending({ ...live, own });
-    const setDraft = (t: string | null) => setPending({ ...live, target: t });
+};
+
+function OwnInner({ domain, mode, target, defaultTarget, targetHelp, trustedProxies, ownOk, ownWhy, busy, onEdge, onSaveOwn }: OwnProps) {
+    const [wantOwn, setWantOwn] = useState(false);
+    const [draft, setDraft] = useState<string | null>(null);
     const [error, setError] = useState('');
     const fieldId = useId();
     const helpId = useId();
@@ -53,18 +54,15 @@ export default function BedrockOwn({ domain, edition, mode, target, defaultTarge
         if (busy || m === shown) return;
         setError('');
         if (m === 'own') { setWantOwn(true); return; }
-        setPending({ tag, own: false, target: null });
         onEdge();
     };
     const save = async () => {
         if (busy) return;
         setError('');
         const err = await onSaveOwn(value.trim());
-        if (err) { setError(err); return; }
-        setPending({ tag, own: false, target: null });
+        if (err) setError(err);
     };
 
-    if (edition === 'java') return null;
     return (
         <div className="space-y-1.5">
             <span className="flex flex-wrap items-center gap-2">

@@ -30,7 +30,7 @@ export function modeOf(r: { mode?: 'own' } | undefined): BedrockMode {
     return r?.mode === 'own' ? 'own' : 'edge';
 }
 
-/** Own Geyser is disabled with a reason where Core would refuse it; Off and Geyser at Dylaris keep their own rules. */
+/** Own Geyser is disabled with a reason where Core would refuse it. */
 export function modeOptions(ownOk: boolean, ownWhy: string): SegmentedOption<BedrockMode>[] {
     return [
         { id: 'edge', label: 'Geyser at Dylaris', hint: 'Dylaris runs Geyser for you.' },
@@ -40,6 +40,11 @@ export function modeOptions(ownOk: boolean, ownWhy: string): SegmentedOption<Bed
     ];
 }
 
+/** Identity of the stored state an unsaved own-Geyser pick was made under; a different tag means a fresh control. */
+export function ownTag(edition: Edition, mode: BedrockMode, target?: string): string {
+    return `${edition}|${mode}|${target ?? ''}`;
+}
+
 export const OWN_NEEDS_BYON = 'Your own Geyser needs a server on your own node. Use Geyser at Dylaris for this server.';
 
 /** What the Geyser target field starts with: Geyser next to the link, or as a plugin inside the server container. */
@@ -47,11 +52,11 @@ export function defaultGeyserTarget(serverUuid?: string): string {
     return serverUuid ? `mc_${serverUuid}:19132` : '127.0.0.1:19132';
 }
 
-/** The Geyser config.yml lines for this mode (design 6.8). trustedProxies are
- *  the addresses the Geyser sees the link connect from. */
 /** Docker's default address pools: on a BYON node the link reaches Geyser through one of its networks, none of them fixed. */
 export const BYON_PROXIES = ['172.16.0.0/12', '192.168.0.0/16'];
 
+/** The Geyser config.yml lines for this mode (design 6.8). trustedProxies are
+ *  the addresses the Geyser sees the link connect from. */
 export function geyserSnippet(trustedProxies: string[]): string {
     return [
         'bedrock:',

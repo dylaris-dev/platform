@@ -64,6 +64,7 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
         }
     };
     const pick = async (next: Edition) => {
+        if (busy) return; // clicks while a save runs are ignored, as before
         const err = await save(next, bedrock?.mode === 'own' && next !== 'java' ? { target: bedrock.geyser_target ?? '' } : undefined);
         if (err) setError(err);
     };

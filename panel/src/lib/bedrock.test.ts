@@ -6,7 +6,7 @@ import {
     addBlockedReason, canAddBedrock, changeEdition, editionFlags, editionOf, editionOptions,
     floodgateLink, linkEdition, pausedNotice, showBedrock, bedrockTakenElsewhere, saveEdition,
     editionBlockedNote, canAddBedrockTo, bedrockDNSNote,
-    modeOf, modeOptions, defaultGeyserTarget, geyserSnippet, ownErrorText, OWN_NEEDS_BYON,
+    modeOf, modeOptions, ownTag, defaultGeyserTarget, geyserSnippet, ownErrorText, OWN_NEEDS_BYON,
 } from './bedrock';
 import { fmtDate, fmtDateTime } from './time';
 
@@ -254,5 +254,17 @@ describe('own Geyser', () => {
             'signaling-trusted-proxies: [127.0.0.1]', 'prefer-signaling-proxy-address: true', 'validate-bedrock-login: true']) {
             expect(s).toContain(k);
         }
+    });
+});
+
+describe('ownTag', () => {
+    // An unsaved own pick is keyed by this tag: edge -> bedrock -> both must not
+    // revive it, which holds because the keyed part remounts on every change.
+    it('changes on every state change and is stable for the same state', () => {
+        const edge = ownTag('both', 'edge');
+        const bedrock = ownTag('bedrock', 'edge');
+        expect(bedrock).not.toBe(edge);
+        expect(ownTag('both', 'own', 'x:1')).not.toBe(edge);
+        expect(ownTag('both', 'edge')).toBe(edge);
     });
 });

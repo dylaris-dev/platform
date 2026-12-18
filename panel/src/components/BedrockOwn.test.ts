@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -39,4 +41,9 @@ describe('BedrockOwn', () => {
     it('shows no provider choice for a Java-only edition', () => {
         expect(render({ edition: 'java', mode: 'edge', target: undefined })).toBe('');
     });
+});
+
+it('keys the stateful part by the stored state, so a draft cannot return', () => {
+    const src = readFileSync(join(__dirname, 'BedrockOwn.tsx'), 'utf8');
+    expect(src).toMatch(/<OwnInner key=\{ownTag\(props\.edition, props\.mode, props\.target\)\}/);
 });
