@@ -6503,6 +6503,16 @@
     },
     {
       "method": "GET",
+      "path": "/api/warp/link/bedrock",
+      "auth": "warp key",
+      "authorization": "no capability",
+      "description": "the own-Geyser (Mode B) addresses of this link's routes, in LinkVoice's shape: register for Domain's edges with Key (port is always 0, the media port is the router's), forward to Target.",
+      "handler": "WarpHandler.LinkBedrock",
+      "group": "warp",
+      "external": false
+    },
+    {
+      "method": "GET",
       "path": "/api/warp/link/edges",
       "auth": "warp key",
       "authorization": "no capability",
@@ -6633,12 +6643,12 @@
     }
   ],
   "counts": {
-    "total": 668,
+    "total": 669,
     "byAuth": {
       "none": 30,
       "session": 592,
       "user API key": 37,
-      "warp key": 9
+      "warp key": 10
     },
     "byGroup": {
       "admin": 149,
@@ -6693,7 +6703,7 @@
       "users": 7,
       "versions": 3,
       "voice": 1,
-      "warp": 24
+      "warp": 25
     },
     "external": 37
   }

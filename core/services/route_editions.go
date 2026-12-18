@@ -2,7 +2,17 @@ package services
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+
+	"dylaris-core/store"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // RouteEditionsKey is the per-route edition hash the edge and the
@@ -67,7 +77,7 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 	managed := map[string]bool{}
 	if !active {
 		for _, r := range links {
-			if _, seen := managed[r.OwnerID]; seen || !r.Bedrock {
+			if _, seen := managed[r.OwnerID]; seen || BedrockSetting(r.Bedrock, r.Mode) == "off" {
 				continue
 			}
 			m, err := HasManagedProduct(b.store, r.OwnerID)
@@ -86,7 +96,17 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 		hasKey[r.ServerID] = true
 	}
 	var fields []interface{}
+	var own []ownRoute
 	for _, r := range rows {
+		isOwn := r.Mode == BedrockModeOwn
+		if isOwn {
+			// An own row says Bedrock off to the edge's editions hash: its
+			// Bedrock goes through sys:route:bedrock-own instead.
+			r.Bedrock = false
+			if active && r.MediaKey != nil && r.GeyserTarget != "" {
+				own = append(own, ownRoute{domain: r.Domain, subject: r.ServerUUID, serverUUID: r.ServerUUID, target: r.GeyserTarget, key: r.MediaKey})
+			}
+		}
 		if r.Bedrock && !hasKey[r.ServerID] {
 			if err := b.Enable(ctx, r.ServerID, r.ServerUUID); err != nil {
 				return err
@@ -105,8 +125,33 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 				return err
 			}
 		}
-		if v := EditionValue(r.Java, r.Bedrock, active || managed[r.OwnerID]); v != "" {
+		linkActive := active || managed[r.OwnerID]
+		if r.Mode == BedrockModeOwn {
+			r.Bedrock = false
+			if linkActive && r.MediaKey != nil && r.GeyserTarget != "" {
+				own = append(own, ownRoute{domain: r.Domain, subject: LinkRouteBedrockSubject(r.OwnerID, r.Domain), target: r.GeyserTarget, key: r.MediaKey})
+			}
+		}
+		if v := EditionValue(r.Java, r.Bedrock, linkActive); v != "" {
 			fields = append(fields, r.Domain, v)
+		}
+	}
+	ownFields, nodeKeys, err := b.ownPublication(ctx, own)
+	if err != nil {
+		return err
+	}
+	// Server keys of servers that were own before and are not now. Read before
+	// the MULTI so a scan error leaves everything as it was.
+	var stale []string
+	if b.redis != nil {
+		old, err := scanKeysErr(ctx, b.redis, "dylaris:server:*:bedrock")
+		if err != nil {
+			return err
+		}
+		for _, k := range old {
+			if _, keep := nodeKeys[k]; !keep {
+				stale = append(stale, k)
+			}
 		}
 	}
 	pipe := b.redis.TxPipeline()
@@ -114,8 +159,85 @@ func (b *BedrockService) PublishEditions(ctx context.Context, active bool) error
 	if len(fields) > 0 {
 		pipe.HSet(ctx, RouteEditionsKey, fields...)
 	}
+	pipe.Del(ctx, BedrockOwnKey)
+	if len(ownFields) > 0 {
+		pipe.HSet(ctx, BedrockOwnKey, ownFields...)
+	}
+	for k, v := range nodeKeys {
+		pipe.Set(ctx, k, v, 0)
+	}
+	if len(stale) > 0 {
+		pipe.Del(ctx, stale...)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		return fmt.Errorf("publish route editions: %w", err)
 	}
 	return nil
+}
+
+// ownRoute is one published Mode B address before it is turned into Redis
+// values. serverUUID is set for a hosted server's address only.
+type ownRoute struct {
+	domain, subject, serverUUID, target string
+	key                                 []byte
+}
+
+// ownPublication turns the own addresses into the fields of BedrockOwnKey and
+// the node keys of their servers. A server's node key carries its lexically
+// first own address: the node forwarder reads one key per server.
+func (b *BedrockService) ownPublication(ctx context.Context, own []ownRoute) (fields []interface{}, nodeKeys map[string]string, err error) {
+	nodeKeys = map[string]string{}
+	if len(own) == 0 {
+		return nil, nodeKeys, nil
+	}
+	sort.Slice(own, func(i, j int) bool { return own[i].domain < own[j].domain })
+	edges := GetEdgesFromRedis(ctx, b.redis)
+	var names []string
+	for _, o := range own {
+		if _, regional := VoiceRegionFor(o.domain, edges); !regional {
+			names = append(names, strings.ToLower(o.domain))
+		}
+	}
+	checks := map[string]store.AddressDNSCheck{}
+	if len(names) > 0 {
+		if checks, err = b.store.GetAddressDNSChecks(names); err != nil {
+			return nil, nil, fmt.Errorf("dns checks of own bedrock addresses: %w", err)
+		}
+	}
+	for _, o := range own {
+		key := hex.EncodeToString(o.key)
+		v, err := json.Marshal(BedrockOwnEntry{V: 1, Subject: o.subject, Key: key, Target: o.target})
+		if err != nil {
+			return nil, nil, err
+		}
+		fields = append(fields, o.domain, string(v))
+		if o.serverUUID == "" {
+			continue
+		}
+		k := ServerBedrockMediaKey(o.serverUUID)
+		if _, done := nodeKeys[k]; done {
+			continue
+		}
+		_, portStr, _ := net.SplitHostPort(o.target)
+		port, _ := strconv.Atoi(portStr) // validated at admission
+		host, region := BedrockOwnLookup(o.domain, edges, checks)
+		nv, err := json.Marshal(serverVoiceEntry{V: 1, Region: region, Port: 0, InternalPort: port, Key: key, Host: host})
+		if err != nil {
+			return nil, nil, err
+		}
+		nodeKeys[k] = string(nv)
+	}
+	return fields, nodeKeys, nil
+}
+
+func scanKeysErr(ctx context.Context, rdb *redis.Client, match string) ([]string, error) {
+	var out []string
+	iter := rdb.Scan(ctx, 0, match, 200).Iterator()
+	for iter.Next(ctx) {
+		out = append(out, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("scan %s: %w", match, err)
+	}
+	return out, nil
 }

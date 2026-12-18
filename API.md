@@ -139,9 +139,9 @@ can still show what exists.
 
 ## At a glance
 
-- **667 routes** in 53 sections: 288 GET, 195 POST, 68 PUT, 42 PATCH, 75 DELETE.
+- **668 routes** in 53 sections: 289 GET, 195 POST, 68 PUT, 42 PATCH, 75 DELETE.
 - **30** accept no credential at all; read the Gates column before assuming any of them is open.
-- **452** declare a capability at the route and **23** enforce authorization inside the handler. Of the rest, **157** need a credential but no capability, **30** are fully public, and **5** carry no capability of their own because the one registered for their path template guards a different method on it.
+- **452** declare a capability at the route and **23** enforce authorization inside the handler. Of the rest, **158** need a credential but no capability, **30** are fully public, and **5** carry no capability of their own because the one registered for their path template guards a different method on it.
 - **49** have no usable description yet. Fix one by writing the handler's doc comment, not this file.
 
 ## Contents
@@ -196,7 +196,7 @@ can still show what exists.
 - [/api/users](#apiusers) (7)
 - [/api/versions](#apiversions) (3)
 - [/api/voice](#apivoice) (1)
-- [/api/warp](#apiwarp) (24)
+- [/api/warp](#apiwarp) (25)
 - [/healthz](#healthz) (1)
 - [/mirror/{rest:.*}](#mirrorrest) (1)
 
@@ -1106,6 +1106,7 @@ can still show what exists.
 | DELETE | `/api/warp/link-kits/{linkID}` | session | _no capability_ | RequireLocalGateway | `WarpHandler.RevokeLinkKit` | owner or admin. |
 | POST | `/api/warp/link-kits/{linkID}/roll` | session | _no capability_ | RequireLocalGateway | `WarpHandler.RollLinkKit` | owner or admin. |
 | GET | `/api/warp/link/beams` | warp key | _no capability_ | Limit, LimitLink, RequireLocalGateway | `WarpHandler.LinkBeams` | the beam relays a managed-gateway kit's link holds a tunnel to: every relay in sys:beams in the kit's region (all of them for a kit with no region), with its public address and the certificate fingerprint it published. |
+| GET | `/api/warp/link/bedrock` | warp key | _no capability_ | Limit, LimitLink, RequireLocalGateway | `WarpHandler.LinkBedrock` | the own-Geyser (Mode B) addresses of this link's routes, in LinkVoice's shape: register for Domain's edges with Key (port is always 0, the media port is the router's), forward to Target. |
 | GET | `/api/warp/link/edges` | warp key | _no capability_ | Limit, LimitLink, RequireLocalGateway | `WarpHandler.LinkEdges` | every edge in sys:edges with a public tunnel address, and the certificate fingerprint it published. |
 | POST | `/api/warp/link/heartbeat` | warp key | _no capability_ | Limit, LimitLink, RequireLocalGateway | `WarpHandler.LinkHeartbeat` | a route-only link says it is running. |
 | POST | `/api/warp/link/stats` | warp key | _no capability_ | Limit, LimitLink, RequireLocalGateway | `WarpHandler.LinkStats` | one of the link's telemetry records, written to the stream every consumer already reads, dylaris:link:<link id>:stats. |

@@ -90,6 +90,7 @@ var remoteGated = []struct{ method, tpl string }{
 	{"POST", "/api/warp/link/heartbeat"},
 	{"POST", "/api/warp/link/stats"},
 	{"GET", "/api/warp/link/voice"},
+	{"GET", "/api/warp/link/bedrock"},
 	{"GET", "/api/warp/link/targets"},
 	// Local link kits (map row 13; kits are minted by the provider).
 	{"GET", "/api/warp/link-kits"},

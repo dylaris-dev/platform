@@ -471,6 +471,80 @@ func (h *WarpHandler) LinkVoice(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{"now_ms": time.Now().UnixMilli(), "routes": out})
 }
 
+// LinkBedrock GET /api/warp/link/bedrock - the own-Geyser (Mode B) addresses
+// of this link's routes, in LinkVoice's shape: register for Domain's edges with
+// Key (port is always 0, the media port is the router's), forward to Target.
+// Same on/off rule as the edge hash: nothing while the platform's Bedrock
+// switch is off, except for a managed account.
+func (h *WarpHandler) LinkBedrock(w http.ResponseWriter, r *http.Request) {
+	key, token, ok, _ := h.routeOnlyKey(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	fail := func(what string, err error) {
+		log.Printf("route-only link %s: reading %s failed: %v", key.NodeID, what, err)
+		httpx.SendJSONError(w, "Bedrock addresses unavailable", http.StatusServiceUnavailable)
+	}
+	out := make([]linkVoiceRoute, 0)
+	rows, err := h.d.Store.ListLinkRouteEditions()
+	if err != nil {
+		fail("bedrock addresses", err)
+		return
+	}
+	routes, err := h.d.Store.ListCoreLinkRoutes()
+	if err != nil {
+		fail("routes", err)
+		return
+	}
+	mine := map[string]bool{}
+	for _, rt := range routes {
+		if rt.LinkToken == token && rt.OwnerID == key.OwnerID {
+			mine[rt.Domain] = true
+		}
+	}
+	active := services.BedrockActive(ctx, h.d.FeatureFlags)
+	if !active {
+		managed, err := services.HasManagedProduct(h.d.Store, key.OwnerID)
+		if err != nil {
+			fail("managed plan", err)
+			return
+		}
+		active = managed
+	}
+	edges := services.GetEdgesFromRedis(ctx, h.d.Redis)
+	var names []string
+	for _, e := range rows {
+		if e.Mode == services.BedrockModeOwn && e.OwnerID == key.OwnerID && mine[e.Domain] {
+			if _, regional := services.VoiceRegionFor(e.Domain, edges); !regional {
+				names = append(names, strings.ToLower(e.Domain))
+			}
+		}
+	}
+	checks := map[string]store.AddressDNSCheck{}
+	if active && len(names) > 0 {
+		if checks, err = h.d.Store.GetAddressDNSChecks(names); err != nil {
+			fail("pointing checks", err)
+			return
+		}
+	}
+	for _, e := range rows {
+		if !active || e.Mode != services.BedrockModeOwn || e.OwnerID != key.OwnerID || !mine[e.Domain] || e.MediaKey == nil || e.GeyserTarget == "" {
+			continue
+		}
+		// Own-domain addresses are resolved by OUR regional name, as for voice.
+		lookup, _ := services.BedrockOwnLookup(e.Domain, edges, checks)
+		out = append(out, linkVoiceRoute{
+			Domain:  lookup,
+			Subject: services.LinkRouteBedrockSubject(e.OwnerID, e.Domain),
+			Key:     hex.EncodeToString(e.MediaKey),
+			Target:  e.GeyserTarget,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"now_ms": time.Now().UnixMilli(), "routes": out})
+}
+
 // LinkTargets GET /api/warp/link/targets - the host:port pairs this link's
 // routes point at. The link then dials only these (gateway/link
 // core_targets.go): the edge names the target in every stream header, and
@@ -489,11 +563,26 @@ func (h *WarpHandler) LinkTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]string, 0)
+	mine := map[string]bool{}
 	for _, rt := range rows {
 		if rt.LinkToken != token || rt.OwnerID != key.OwnerID {
 			continue
 		}
 		out = append(out, net.JoinHostPort(rt.TargetHost, strconv.Itoa(rt.TargetPort)))
+		mine[rt.Domain] = true
+	}
+	// The Geyser of an own-Geyser address is dialled by the media forwarder, so
+	// it is an allowed target like the route's own.
+	own, err := h.d.Store.ListLinkRouteEditions()
+	if err != nil {
+		log.Printf("route-only link %s: reading bedrock addresses failed: %v", key.NodeID, err)
+		httpx.SendJSONError(w, "Routes unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	for _, e := range own {
+		if e.Mode == services.BedrockModeOwn && e.OwnerID == key.OwnerID && e.GeyserTarget != "" && mine[e.Domain] {
+			out = append(out, e.GeyserTarget)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"targets": out})

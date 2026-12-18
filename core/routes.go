@@ -1554,6 +1554,7 @@ func buildAPIRouter(appState *handlers.AppState, authHandler *auth.AuthHandler, 
 	api.HandleFunc("/warp/link/heartbeat", linkAPILimiter.Limit(6000, warpHandler.WarpAPIKeyMiddleware(keyLimiter.LimitLink(gateway.WarpKeyID, gates.RequireLocalGateway(warpHandler.LinkHeartbeat))))).Methods("POST")
 	api.HandleFunc("/warp/link/stats", linkAPILimiter.Limit(6000, warpHandler.WarpAPIKeyMiddleware(keyLimiter.LimitLink(gateway.WarpKeyID, gates.RequireLocalGateway(warpHandler.LinkStats))))).Methods("POST")
 	api.HandleFunc("/warp/link/voice", linkAPILimiter.Limit(6000, warpHandler.WarpAPIKeyMiddleware(keyLimiter.LimitLink(gateway.WarpKeyID, gates.RequireLocalGateway(warpHandler.LinkVoice))))).Methods("GET")
+	api.HandleFunc("/warp/link/bedrock", linkAPILimiter.Limit(6000, warpHandler.WarpAPIKeyMiddleware(keyLimiter.LimitLink(gateway.WarpKeyID, gates.RequireLocalGateway(warpHandler.LinkBedrock))))).Methods("GET")
 	api.HandleFunc("/warp/link/targets", linkAPILimiter.Limit(6000, warpHandler.WarpAPIKeyMiddleware(keyLimiter.LimitLink(gateway.WarpKeyID, gates.RequireLocalGateway(warpHandler.LinkTargets))))).Methods("GET")
 	api.HandleFunc("/warp/link-kits/{linkID}", authHandler.AuthMiddleware(gates.RequireLocalGateway(warpHandler.RevokeLinkKit))).Methods("DELETE")
 	api.HandleFunc("/warp/link-kits/{linkID}/roll", authHandler.AuthMiddleware(gates.RequireLocalGateway(warpHandler.RollLinkKit))).Methods("POST")

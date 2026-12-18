@@ -7,6 +7,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"dylaris-core/store"
 )
 
 // Bedrock modes of one address, as stored in bedrock_mode.
@@ -60,4 +62,41 @@ func NewMediaKey() ([]byte, error) {
 		return nil, fmt.Errorf("media key: %w", err)
 	}
 	return k, nil
+}
+
+// BedrockOwnKey is the hash the edges read for Mode B: domain -> BedrockOwnEntry
+// JSON. It is rewritten whole with RouteEditionsKey.
+const BedrockOwnKey = "sys:route:bedrock-own"
+
+// BedrockOwnEntry is one field of BedrockOwnKey. Subject names the address for
+// metering and key lookup: the server uuid, or LinkRouteBedrockSubject.
+type BedrockOwnEntry struct {
+	V       int    `json:"v"`
+	Subject string `json:"subject"`
+	Key     string `json:"key"`
+	Target  string `json:"target"`
+}
+
+// ServerBedrockMediaKey is the node key of a BYON server's own-Geyser media
+// forwarder; its value has the shape of the voice key (serverVoiceEntry).
+func ServerBedrockMediaKey(serverUUID string) string {
+	return "dylaris:server:" + serverUUID + ":bedrock"
+}
+
+// BedrockOwnLookup is the host the media forwarder resolves to find the edges,
+// and its region, by the voice rule: an address on one of our domains is its
+// own name; an own domain gets our regional name from its stored pointing
+// check, so the customer's DNS never steers the relay path. Without a usable
+// check it falls back to the domain itself, as LinkVoice does for a row
+// with no host. checks is keyed by lower-case domain.
+func BedrockOwnLookup(domain string, edges []GatewayEdgeInfo, checks map[string]store.AddressDNSCheck) (host, region string) {
+	if region, ok := VoiceRegionFor(domain, edges); ok {
+		return domain, region
+	}
+	if c, ok := checks[strings.ToLower(domain)]; ok && c.Status == "ok" {
+		if h, found := VoiceHostFor(c.Region, edges); found {
+			return h, c.Region
+		}
+	}
+	return domain, ""
 }

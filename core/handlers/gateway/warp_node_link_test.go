@@ -40,10 +40,20 @@ type nodeLinkFakeStore struct {
 	binds          [][2]int
 	bindErr        error
 
-	voice  []store.LinkRouteVoice
-	routes []store.CoreLinkRoute
+	voice   []store.LinkRouteVoice
+	routes  []store.CoreLinkRoute
+	bedrock []store.LinkRouteEdition
+	checks  map[string]store.AddressDNSCheck
 
 	managed map[string]bool // owners holding a managed product (user "*" edge row)
+}
+
+func (f *nodeLinkFakeStore) ListLinkRouteEditions() ([]store.LinkRouteEdition, error) {
+	return f.bedrock, nil
+}
+
+func (f *nodeLinkFakeStore) GetAddressDNSChecks([]string) (map[string]store.AddressDNSCheck, error) {
+	return f.checks, nil
 }
 
 func (f *nodeLinkFakeStore) GetTrafficLimit(scope, region, kind string) (*models.TrafficLimit, error) {

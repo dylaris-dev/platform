@@ -1,6 +1,14 @@
 package services
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+
+	"dylaris-core/store"
+)
 
 func TestBedrockSetting(t *testing.T) {
 	for _, c := range []struct {
@@ -47,4 +55,133 @@ func TestNewMediaKey(t *testing.T) {
 	if err != nil || len(a) != 32 || string(a) == string(b) {
 		t.Fatalf("keys %x %x err %v", a, b, err)
 	}
+}
+
+func TestBedrockOwnLookup(t *testing.T) {
+	edges := []GatewayEdgeInfo{{Status: "online", Region: "eu", Wildcard: "*.eu.dylaris.com"}}
+	checks := map[string]store.AddressDNSCheck{
+		"play.example.com": {Name: "play.example.com", Status: "ok", Region: "eu"},
+		"bad.example.com":  {Name: "bad.example.com", Status: "elsewhere", Region: "eu"},
+	}
+	for _, c := range []struct{ domain, host, region string }{
+		{"a.eu.dylaris.com", "a.eu.dylaris.com", "eu"},
+		{"Play.Example.com", "voice.eu.dylaris.com", "eu"},
+		{"bad.example.com", "bad.example.com", ""},
+		{"unchecked.example.com", "unchecked.example.com", ""},
+	} {
+		if h, r := BedrockOwnLookup(c.domain, edges, checks); h != c.host || r != c.region {
+			t.Errorf("%s = %q, %q; want %q, %q", c.domain, h, r, c.host, c.region)
+		}
+	}
+}
+
+func TestPublishEditionsOwn(t *testing.T) {
+	ctx := context.Background()
+	key := bytes.Repeat([]byte{0xcd}, 32)
+	hexKey := hex.EncodeToString(key)
+	const uuid = "uuid-7"
+	byon := store.RouteEdition{Domain: "own.example.com", ServerID: 7, ServerUUID: uuid, Java: true,
+		Mode: BedrockModeOwn, GeyserTarget: "mc_" + uuid + ":19132", MediaKey: key}
+	link := store.LinkRouteEdition{Domain: "ro.example.com", OwnerID: "owner-1", Java: true,
+		Mode: BedrockModeOwn, GeyserTarget: "127.0.0.1:19132", MediaKey: key}
+
+	t.Run("java and own bedrock", func(t *testing.T) {
+		mr, rdb := newVoiceRedis(t)
+		fs := newBedrockFake()
+		fs.eds = []store.RouteEdition{byon}
+		fs.links = []store.LinkRouteEdition{link}
+		if err := NewBedrockService(fs, rdb).PublishEditions(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if mr.Exists(RouteEditionsKey) {
+			t.Errorf("a Java own route wrote an editions field: %v", mr.HGet(RouteEditionsKey, "own.example.com"))
+		}
+		var e BedrockOwnEntry
+		if err := json.Unmarshal([]byte(mr.HGet(BedrockOwnKey, "own.example.com")), &e); err != nil || e != (BedrockOwnEntry{1, uuid, hexKey, "mc_" + uuid + ":19132"}) {
+			t.Errorf("byon entry %+v, %v", e, err)
+		}
+		wantSubject := LinkRouteBedrockSubject("owner-1", "ro.example.com")
+		if err := json.Unmarshal([]byte(mr.HGet(BedrockOwnKey, "ro.example.com")), &e); err != nil || e != (BedrockOwnEntry{1, wantSubject, hexKey, "127.0.0.1:19132"}) {
+			t.Errorf("link entry %+v, %v", e, err)
+		}
+		if mr.Exists(FloodgateKeyRedisKey(uuid)) {
+			t.Error("an own route got a Floodgate key")
+		}
+		node, _ := mr.Get(ServerBedrockMediaKey(uuid))
+		want := `{"v":1,"region":"","port":0,"internal_port":19132,"key":"` + hexKey + `","host":"own.example.com"}`
+		if node != want {
+			t.Errorf("node key\n got %s\nwant %s", node, want)
+		}
+		if mr.Exists(ServerBedrockMediaKey("other")) || len(mr.Keys()) != 2 {
+			t.Errorf("unexpected keys %v", mr.Keys())
+		}
+	})
+
+	t.Run("bedrock-only stays closed to java", func(t *testing.T) {
+		mr, rdb := newVoiceRedis(t)
+		fs := newBedrockFake()
+		b := byon
+		b.Java = false
+		fs.eds = []store.RouteEdition{b}
+		if err := NewBedrockService(fs, rdb).PublishEditions(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := mr.HGet(RouteEditionsKey, "own.example.com"); got != "none" {
+			t.Errorf("editions = %q, want none", got)
+		}
+		if !mr.Exists(BedrockOwnKey) {
+			t.Error("no own entry")
+		}
+	})
+
+	t.Run("switching to edge removes the own field and node key", func(t *testing.T) {
+		mr, rdb := newVoiceRedis(t)
+		fs := newBedrockFake()
+		b := byon
+		b.Java = false
+		fs.eds = []store.RouteEdition{b}
+		fs.links = []store.LinkRouteEdition{link}
+		svc := NewBedrockService(fs, rdb)
+		if err := svc.PublishEditions(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		fs.eds = []store.RouteEdition{{Domain: "own.example.com", ServerID: 7, ServerUUID: uuid, Bedrock: true, Mode: BedrockModeEdge}}
+		if err := svc.PublishEditions(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := mr.HGet(BedrockOwnKey, "own.example.com"); got != "" {
+			t.Errorf("own field survived: %s", got)
+		}
+		if mr.Exists(ServerBedrockMediaKey(uuid)) {
+			t.Error("node key survived")
+		}
+		if mr.HGet(BedrockOwnKey, "ro.example.com") == "" {
+			t.Error("the other own route lost its field")
+		}
+		if got := mr.HGet(RouteEditionsKey, "own.example.com"); got != "bedrock" {
+			t.Errorf("edge route editions = %q", got)
+		}
+	})
+
+	t.Run("platform switch off publishes nothing own", func(t *testing.T) {
+		mr, rdb := newVoiceRedis(t)
+		fs := newBedrockFake()
+		b := byon
+		b.Java = false
+		fs.eds = []store.RouteEdition{b}
+		fs.links = []store.LinkRouteEdition{link}
+		svc := NewBedrockService(fs, rdb)
+		if err := svc.PublishEditions(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.PublishEditions(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		if mr.Exists(BedrockOwnKey) || mr.Exists(ServerBedrockMediaKey(uuid)) {
+			t.Errorf("own state published while off: %v", mr.Keys())
+		}
+		if got := mr.HGet(RouteEditionsKey, "own.example.com"); got != "none" {
+			t.Errorf("editions = %q, want none", got)
+		}
+	})
 }
