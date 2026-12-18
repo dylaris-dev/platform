@@ -8,6 +8,24 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.18
+
+### Features
+- A customer's own Geyser can sit behind your edge for Bedrock (Mode B). It is OFF until you set `bedrock.own_enabled`
+  (`PUT /api/admin/settings/features` with `{"bedrockOwn": true}`); while off, switching an address to "own" is
+  refused and the panel hides the option. Turn it on only after the gateway router and edge listener are live. `core` `panel`
+- The node runs a second media forwarder for the Bedrock key, uplink on UDP 25563. Update nodes before you turn the
+  setting on. `node`
+
+### Breaking
+- Nothing.
+
+### Security
+- Nothing.
+
+### Fixes
+- Nothing.
+
 ## 2026.12.17
 
 ### Features
