@@ -9,7 +9,7 @@ import { toast } from '@/components/ui/Toast';
 import type { ServerBedrock } from '@/lib/api';
 import {
     addBlockedReason, bedrockDNSNote, bedrockTakenElsewhere, canAddBedrock, canAddBedrockTo, editionBlockedNote, editionOf,
-    BYON_PROXY_PLACEHOLDER, defaultGeyserTarget, editionOptions, floodgateLink, modeOf, OWN_NEEDS_BYON, pausedNotice,
+    BYON_PROXIES, defaultGeyserTarget, editionOptions, floodgateLink, modeOf, OWN_NEEDS_BYON, pausedNotice,
     saveEdition, type Edition,
 } from '@/lib/bedrock';
 import BedrockOwn from '@/components/BedrockOwn';
@@ -149,7 +149,8 @@ export function RouteEdition({ serverId, serverUuid, domain, bedrock, onChanged 
     // own: keep the address on the customer's Geyser (the edition buttons only change Java and Bedrock-only);
     // force: save even when the edition is unchanged, to switch the mode.
     const save = async (next: Edition, own?: { target: string }, force = false): Promise<string | null> => {
-        if ((next === current && !force) || busy) return null;
+        if (busy) return 'Another change is still saving. Try again in a moment.';
+        if (next === current && !force) return null;
         setError('');
         setWarning('');
         setBusy(true);
@@ -183,19 +184,20 @@ export function RouteEdition({ serverId, serverUuid, domain, bedrock, onChanged 
             </span>
             <BedrockOwn
                 domain={domain}
-                mode={modeOf(current, route)}
+                edition={current}
+                mode={modeOf(route)}
                 target={route?.geyser_target}
                 defaultTarget={defaultGeyserTarget(serverUuid)}
                 targetHelp={`Geyser runs inside this server as a plugin, so the target is its container: mc_${serverUuid ?? '<server id>'}:<port>.`}
-                trustedProxy={BYON_PROXY_PLACEHOLDER}
+                trustedProxies={BYON_PROXIES}
                 ownOk={ownOk}
                 ownWhy={ownWhy}
                 busy={busy}
-                onMode={async m => {
-                    const err = await save(m === 'off' ? 'java' : current === 'java' ? 'both' : current, undefined, true);
+                onEdge={async () => {
+                    const err = await save(current, undefined, true);
                     if (err) setError(err);
                 }}
-                onSaveOwn={target => save(current === 'java' ? 'both' : current, { target }, true)}
+                onSaveOwn={target => save(current, { target }, true)}
             />
             {blockedNote && <p id={ownNoteId} className="text-xs text-(--base-06)">{blockedNote}</p>}
             {dnsNote && (

@@ -224,9 +224,9 @@ describe('own Geyser', () => {
         expect(editionOf(r(true), 'a')).toBe('both');
         expect(editionOf(r(false), 'a')).toBe('bedrock');
         expect(linkEdition({ java: false, bedrock: false, mode: 'own' })).toBe('bedrock');
-        expect(modeOf('both', { mode: 'own' })).toBe('own');
-        expect(modeOf('both', {})).toBe('edge');
-        expect(modeOf('java', undefined)).toBe('off');
+        expect(modeOf({ mode: 'own' })).toBe('own');
+        expect(modeOf({})).toBe('edge');
+        expect(modeOf(undefined)).toBe('edge');
     });
     it('prefills the target by where Geyser runs', () => {
         expect(defaultGeyserTarget()).toBe('127.0.0.1:19132');
@@ -245,11 +245,11 @@ describe('own Geyser', () => {
     });
     it('disables only Own Geyser, with the reason', () => {
         const o = modeOptions(false, 'why');
-        expect(o.map(x => [x.id, !!x.disabled])).toEqual([['off', false], ['edge', false], ['own', true]]);
-        expect(o[2].hint).toBe('why');
+        expect(o.map(x => [x.id, !!x.disabled])).toEqual([['edge', false], ['own', true]]);
+        expect(o[1].hint).toBe('why');
     });
     it('keeps the snippet to the 6.8 settings', () => {
-        const s = geyserSnippet('127.0.0.1');
+        const s = geyserSnippet(['127.0.0.1']);
         for (const k of ['transport: nethernet', 'mode: builtin', 'stun-discovery: false', 'advertise-addresses: []',
             'signaling-trusted-proxies: [127.0.0.1]', 'prefer-signaling-proxy-address: true', 'validate-bedrock-login: true']) {
             expect(s).toContain(k);

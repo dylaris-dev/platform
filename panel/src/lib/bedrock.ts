@@ -23,18 +23,16 @@ export function linkEdition(v: { java: boolean; bedrock: boolean; mode?: 'own' }
     return v.java ? 'both' : 'bedrock';
 }
 
-export type BedrockMode = 'off' | 'edge' | 'own';
+export type BedrockMode = 'edge' | 'own';
 
-/** Off: no Bedrock. Edge: Geyser at Dylaris. Own: the customer's Geyser. */
-export function modeOf(e: Edition, r: { mode?: 'own' } | undefined): BedrockMode {
-    if (r?.mode === 'own') return 'own';
-    return e === 'java' ? 'off' : 'edge';
+/** Which Geyser serves an address that has Bedrock: Dylaris's (edge) or the customer's (own). */
+export function modeOf(r: { mode?: 'own' } | undefined): BedrockMode {
+    return r?.mode === 'own' ? 'own' : 'edge';
 }
 
 /** Own Geyser is disabled with a reason where Core would refuse it; Off and Geyser at Dylaris keep their own rules. */
 export function modeOptions(ownOk: boolean, ownWhy: string): SegmentedOption<BedrockMode>[] {
     return [
-        { id: 'off', label: 'Off', hint: 'No Bedrock players on this address.' },
         { id: 'edge', label: 'Geyser at Dylaris', hint: 'Dylaris runs Geyser for you.' },
         ownOk
             ? { id: 'own', label: 'Own Geyser', hint: 'Bedrock players reach the Geyser you run yourself.' }
@@ -49,11 +47,12 @@ export function defaultGeyserTarget(serverUuid?: string): string {
     return serverUuid ? `mc_${serverUuid}:19132` : '127.0.0.1:19132';
 }
 
-/** The Geyser config.yml lines for this mode (design 6.8). trustedProxy is the
- *  address the Geyser sees the link connect from. */
-export const BYON_PROXY_PLACEHOLDER = '<link container address>';
+/** The Geyser config.yml lines for this mode (design 6.8). trustedProxies are
+ *  the addresses the Geyser sees the link connect from. */
+/** Docker's default address pools: on a BYON node the link reaches Geyser through one of its networks, none of them fixed. */
+export const BYON_PROXIES = ['172.16.0.0/12', '192.168.0.0/16'];
 
-export function geyserSnippet(trustedProxy: string): string {
+export function geyserSnippet(trustedProxies: string[]): string {
     return [
         'bedrock:',
         '  transport: nethernet',
@@ -70,10 +69,10 @@ export function geyserSnippet(trustedProxy: string): string {
         '    stun-discovery: false',
         'advanced:',
         '  bedrock:',
-        ...(trustedProxy === BYON_PROXY_PLACEHOLDER
-            ? ['    # Replace with the link container\'s IP on the Docker network it shares with this server.']
+        ...(trustedProxies.length > 1
+            ? ['    # Docker networks on this machine (the link reaches Geyser through one of them)']
             : []),
-        `    signaling-trusted-proxies: [${trustedProxy}]`,
+        `    signaling-trusted-proxies: [${trustedProxies.join(', ')}]`,
         '    prefer-signaling-proxy-address: true',
         '    validate-bedrock-login: true',
         '',

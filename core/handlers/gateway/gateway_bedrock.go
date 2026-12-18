@@ -201,7 +201,10 @@ func (h *GatewayHandler) GetServerBedrock(w http.ResponseWriter, r *http.Request
 		Available: refusal == "", Refusal: refusal, Address: addr,
 		Loader: modcompat.DefaultTargetDirForLoader(srv.InstallerType), Routes: []bedrockRouteView{},
 	}
-	if node, nerr := h.d.Store.GetNodeByID(srv.NodeID); nerr == nil && node != nil {
+	if node, nerr := h.d.Store.GetNodeByID(srv.NodeID); nerr != nil || node == nil {
+		// Own Geyser stays unavailable rather than failing the whole view.
+		log.Printf("bedrock: server %d: node %d: %v", srv.ID, srv.NodeID, nerr)
+	} else {
 		v.OwnAvailable = node.OwnerID != nil
 	}
 	isOwn := make(map[string]bool, len(own))

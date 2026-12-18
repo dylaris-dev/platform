@@ -42,7 +42,8 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
 
     // own: the address is (or becomes) the customer's Geyser; force saves an unchanged edition to switch the mode.
     const save = async (next: Edition, own?: { target: string }, force = false): Promise<string | null> => {
-        if ((next === current && !force) || busy) return null;
+        if (busy) return 'Another change is still saving. Try again in a moment.';
+        if (next === current && !force) return null;
         setError('');
         setBusy(true);
         try {
@@ -93,19 +94,20 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
             </span>
             <BedrockOwn
                 domain={domain}
-                mode={modeOf(current, bedrock)}
+                edition={current}
+                mode={modeOf(bedrock)}
                 target={bedrock?.geyser_target}
                 defaultTarget={defaultGeyserTarget()}
                 targetHelp="Where your Geyser listens, for signaling and media on the same port: 127.0.0.1:<port> on the machine of this link, or a host listed in the link's LINK_ALLOWED_TARGETS."
-                trustedProxy="127.0.0.1"
+                trustedProxies={['127.0.0.1']}
                 ownOk
                 ownWhy=""
                 busy={busy}
-                onMode={async m => {
-                    const err = await save(m === 'off' ? 'java' : current === 'java' ? 'both' : current, undefined, true);
+                onEdge={async () => {
+                    const err = await save(current, undefined, true);
                     if (err) setError(err);
                 }}
-                onSaveOwn={target => save(current === 'java' ? 'both' : current, { target }, true)}
+                onSaveOwn={target => save(current, { target }, true)}
             />
             {dnsNote && (
                 <p className={`text-xs ${bedrock?.dns_status !== 'ok' ? 'text-(--warning-light)' : 'text-(--base-06)'}`} role="status">
