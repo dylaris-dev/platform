@@ -6,7 +6,7 @@ import {
     addBlockedReason, canAddBedrock, changeEdition, editionFlags, editionOf, editionOptions,
     floodgateLink, linkEdition, pausedNotice, showBedrock, bedrockTakenElsewhere, saveEdition,
     editionBlockedNote, canAddBedrockTo, bedrockDNSNote,
-    modeOf, modeOptions, ownTag, defaultGeyserTarget, geyserSnippet, ownErrorText, OWN_NEEDS_BYON,
+    modeOf, modeOptions, ownTag, providerPick, defaultGeyserTarget, geyserSnippet, ownErrorText, OWN_NEEDS_BYON,
 } from './bedrock';
 import { fmtDate, fmtDateTime } from './time';
 
@@ -266,5 +266,18 @@ describe('ownTag', () => {
         expect(bedrock).not.toBe(edge);
         expect(ownTag('both', 'own', 'x:1')).not.toBe(edge);
         expect(ownTag('both', 'edge')).toBe(edge);
+    });
+});
+
+describe('providerPick', () => {
+    it('drops an unsaved own pick without saving when the stored mode is edge', () => {
+        expect(providerPick('edge', 'own', 'edge')).toBe('drop');
+    });
+    it('saves edge only when the stored mode is own', () => {
+        expect(providerPick('own', 'own', 'edge')).toBe('save-edge');
+    });
+    it('opens the draft for own and ignores the shown choice', () => {
+        expect(providerPick('edge', 'edge', 'own')).toBe('draft');
+        expect(providerPick('edge', 'edge', 'edge')).toBe('none');
     });
 });

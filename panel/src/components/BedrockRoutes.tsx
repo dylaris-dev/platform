@@ -194,10 +194,7 @@ export function RouteEdition({ serverId, serverUuid, domain, bedrock, onChanged 
                 ownOk={ownOk}
                 ownWhy={ownWhy}
                 busy={busy}
-                onEdge={async () => {
-                    const err = await save(current, undefined, true);
-                    if (err) setError(err);
-                }}
+                onEdge={() => save(current, undefined, true)}
                 onSaveOwn={target => save(current, { target }, true)}
             />
             {blockedNote && <p id={ownNoteId} className="text-xs text-(--base-06)">{blockedNote}</p>}

@@ -45,6 +45,14 @@ export function ownTag(edition: Edition, mode: BedrockMode, target?: string): st
     return `${edition}|${mode}|${target ?? ''}`;
 }
 
+/** What clicking provider `want` does: own opens the draft; edge drops a draft when the
+ *  stored mode is already edge (nothing to save) and saves only when it is own. */
+export function providerPick(stored: BedrockMode, shown: BedrockMode, want: BedrockMode): 'none' | 'draft' | 'drop' | 'save-edge' {
+    if (want === shown) return 'none';
+    if (want === 'own') return 'draft';
+    return stored === 'edge' ? 'drop' : 'save-edge';
+}
+
 export const OWN_NEEDS_BYON = 'Your own Geyser needs a server on your own node. Use Geyser at Dylaris for this server.';
 
 /** What the Geyser target field starts with: Geyser next to the link, or as a plugin inside the server container. */

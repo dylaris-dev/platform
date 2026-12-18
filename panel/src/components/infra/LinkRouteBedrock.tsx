@@ -104,10 +104,7 @@ export default function LinkRouteBedrock({ domain, bedrock, allowed, active, onS
                 ownOk
                 ownWhy=""
                 busy={busy}
-                onEdge={async () => {
-                    const err = await save(current, undefined, true);
-                    if (err) setError(err);
-                }}
+                onEdge={() => save(current, undefined, true)}
                 onSaveOwn={target => save(current, { target }, true)}
             />
             {dnsNote && (

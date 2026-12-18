@@ -6,7 +6,7 @@ import { Input } from '@ui-sdk/react/input';
 import Callout from '@/components/server/Callout';
 import Segmented from '@/components/ui/Segmented';
 import { Snippet } from '@/components/infra/DeployKit';
-import { geyserSnippet, modeOptions, ownTag, type BedrockMode, type Edition } from '@/lib/bedrock';
+import { geyserSnippet, modeOptions, ownTag, providerPick, type BedrockMode, type Edition } from '@/lib/bedrock';
 
 /**
  * Geyser at Dylaris / Own Geyser for an address whose edition includes Bedrock
@@ -37,7 +37,7 @@ type OwnProps = {
     ownOk: boolean;
     ownWhy: string;
     busy: boolean;
-    onEdge: () => void;
+    onEdge: () => Promise<string | null>;
     onSaveOwn: (target: string) => Promise<string | null>;
 };
 
@@ -50,11 +50,20 @@ function OwnInner({ domain, mode, target, defaultTarget, targetHelp, trustedProx
     const shown: BedrockMode = wantOwn ? 'own' : mode;
     const value = draft ?? target ?? defaultTarget;
 
-    const pick = (m: BedrockMode) => {
-        if (busy || m === shown) return;
+    const pick = async (m: BedrockMode) => {
+        if (busy) return;
         setError('');
-        if (m === 'own') { setWantOwn(true); return; }
-        onEdge();
+        const act = providerPick(mode, shown, m);
+        if (act === 'draft') { setWantOwn(true); return; }
+        if (act === 'drop') { setWantOwn(false); setDraft(null); return; }
+        if (act !== 'save-edge') return;
+        const err = await onEdge();
+        if (err) {
+            // A failed switch leaves the stored mode as it was: no stale pick or target.
+            setWantOwn(false);
+            setDraft(null);
+            setError(err);
+        }
     };
     const save = async () => {
         if (busy) return;

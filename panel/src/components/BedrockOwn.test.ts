@@ -10,7 +10,7 @@ import { BYON_PROXIES, OWN_NEEDS_BYON, type BedrockMode, type Edition } from '@/
 const base = {
     domain: 'play.example.com', edition: 'both' as Edition, mode: 'own' as BedrockMode, target: 'mc_abc:19132', defaultTarget: 'mc_abc:19132',
     targetHelp: 'help', trustedProxies: ['127.0.0.1'], ownOk: true, ownWhy: '', busy: false,
-    onEdge: () => {}, onSaveOwn: async () => null,
+    onEdge: async () => null, onSaveOwn: async () => null,
 };
 const render = (over: Partial<typeof base> = {}) => renderToStaticMarkup(createElement(BedrockOwn, { ...base, ...over }));
 
