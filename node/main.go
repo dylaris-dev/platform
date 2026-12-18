@@ -529,6 +529,7 @@ func main() {
 	go listenForCommands(ctx, rdb, dockerMgr, nodeID, quotaProvider, storageMgr)
 	go StartStatsCollector(ctx, rdb, dockerMgr, nodeID, statsBufferMaxLen, quotaProvider)
 	go startVoiceForwarder(ctx, rdb, dockerMgr, nodeID)
+	go startMediaForwarder(ctx, rdb, dockerMgr, nodeID, "bedrock", bedrockUplinkPort)
 	// Caps and TTLs on the keys a server's own shipper credential can write.
 	startShipperKeyGuard(ctx, dockerMgr, rdb)
 	go StartNodeSystemStats(ctx, rdb, nodeID, statsStreamMaxLen, mon)

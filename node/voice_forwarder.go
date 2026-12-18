@@ -143,11 +143,26 @@ func newVoiceForwarder(
 }
 
 func startVoiceForwarder(ctx context.Context, rdb *redis.Client, dm *DockerManager, nodeID string) {
+	startMediaForwarder(ctx, rdb, dm, nodeID, "voice", voiceUplinkPort)
+}
+
+// bedrockUplinkPort is where the edge's Bedrock router listens for REGs.
+const bedrockUplinkPort = 25563
+
+// startMediaForwarder runs the forwarder for one dylaris:server:<uuid>:<keySuffix>
+// key and the edge uplink port it REGs to: "voice"/25562 or "bedrock"/25563.
+func startMediaForwarder(ctx context.Context, rdb *redis.Client, dm *DockerManager, nodeID, keySuffix string, uplinkPort int) {
 	clock := heartbeatClock(rdb, nodeID)
+	// The relay refuses a REG more than 60 s off its clock, and a
+	// customer's machine is the one that drifts.
+	newMediaForwarder(rdb, dm, func() time.Time { return clock.now(ctx) }, keySuffix, uplinkPort).run(ctx)
+}
+
+func newMediaForwarder(rdb *redis.Client, dm *DockerManager, now func() time.Time, keySuffix string, uplinkPort int) *voiceForwarder {
 	f := newVoiceForwarder(
 		dm.ListRunningMCContainers,
 		func(ctx context.Context, uuid string) (*voiceConfig, error) {
-			raw, err := rdb.Get(ctx, "dylaris:server:"+uuid+":voice").Bytes()
+			raw, err := rdb.Get(ctx, "dylaris:server:"+uuid+":"+keySuffix).Bytes()
 			if errors.Is(err, redis.Nil) {
 				return nil, nil
 			}
@@ -156,7 +171,7 @@ func startVoiceForwarder(ctx context.Context, rdb *redis.Client, dm *DockerManag
 			}
 			var c voiceConfig
 			if err := json.Unmarshal(raw, &c); err != nil {
-				return nil, fmt.Errorf("voice config of %s: %w", uuid, err)
+				return nil, fmt.Errorf("%s config of %s: %w", keySuffix, uuid, err)
 			}
 			return &c, nil
 		},
@@ -164,11 +179,10 @@ func startVoiceForwarder(ctx context.Context, rdb *redis.Client, dm *DockerManag
 			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
 		},
 		resolveMCAddr,
-		// The relay refuses a REG more than 60 s off its clock, and a
-		// customer's machine is the one that drifts.
-		func() time.Time { return clock.now(ctx) },
+		now,
 	)
-	f.run(ctx)
+	f.uplinkPort = uplinkPort
+	return f
 }
 
 func (f *voiceForwarder) run(ctx context.Context) {

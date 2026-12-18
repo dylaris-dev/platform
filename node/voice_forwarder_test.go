@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"dylaris-pkg/voicewire"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -476,5 +479,31 @@ func TestBackendAddressChangeClosesTheSessions(t *testing.T) {
 	dataUp(t, h.edge, fwd, voiceTestUUID, 1, "b")
 	if b, _, ok := read(moved, 2*time.Second); !ok || string(b) != "b" {
 		t.Fatalf("new backend got %q, want b", b)
+	}
+}
+
+func TestMediaForwarderReadsBedrockKey(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { rdb.Close() })
+	cfg := `{"v":1,"region":"eu","port":0,"internal_port":19132,"key":"` + voiceTestKey + `","host":"a.eu.dylaris.com"}`
+	mr.Set("dylaris:server:"+voiceTestUUID+":bedrock", cfg)
+
+	f := newMediaForwarder(rdb, nil, time.Now, "bedrock", bedrockUplinkPort)
+	f.listRunning = func() ([]MCContainer, error) { return []MCContainer{{UUID: voiceTestUUID}}, nil }
+	f.lookup = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	var gotPort int
+	f.resolve = func(_ string, port int) (string, error) { gotPort = port; return "127.0.0.1:19132", nil }
+	t.Cleanup(f.shutdown)
+
+	f.scan(context.Background())
+	s := f.servers[voicewire.ServerID(voiceTestUUID)]
+	if s == nil || len(s.edges) != 1 || s.edges[0] != netip.MustParseAddrPort("127.0.0.1:25563") {
+		t.Fatalf("server %+v, want one edge 127.0.0.1:25563 from the :bedrock key", s)
+	}
+	if gotPort != 19132 {
+		t.Fatalf("resolved internal port %d, want 19132", gotPort)
 	}
 }
