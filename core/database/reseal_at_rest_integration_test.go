@@ -82,6 +82,15 @@ func TestIntegrationResealMovesEveryBucket(t *testing.T) {
 	if err := before.SetLinkRouteEdition(rt.Domain, true, true, linkKey); err != nil {
 		t.Fatalf("SetLinkRouteEdition: %v", err)
 	}
+	// Mode B media keys, one per table.
+	linkMedia := bytes.Repeat([]byte{0x4D}, 32)
+	if err := before.SetLinkRouteEditionOwn(rt.Domain, true, "127.0.0.1:19132", linkMedia); err != nil {
+		t.Fatalf("SetLinkRouteEditionOwn: %v", err)
+	}
+	srvMedia := bytes.Repeat([]byte{0x53}, 32)
+	if err := before.SetRouteEditionOwn(f.server.ID, "reseal-own.example.net", true, "mc_x:19132", srvMedia); err != nil {
+		t.Fatalf("SetRouteEditionOwn: %v", err)
+	}
 
 	before.SetRemoteKitEncryptionKey(secretBefore)
 	if err := before.SaveRemoteKit(store.RemoteKit{NodeID: uint(f.node.ID), LinkID: "reseal-link", LinkKey: "KIT-SECRET"}); err != nil {
@@ -109,8 +118,8 @@ func TestIntegrationResealMovesEveryBucket(t *testing.T) {
 	if rep.Unreadable() != 0 {
 		t.Fatalf("report = %+v; every value was sealed under the source secret", rep.Buckets)
 	}
-	if len(rep.Buckets) != 10 {
-		t.Fatalf("got %d buckets, want 10: %+v", len(rep.Buckets), rep.Buckets)
+	if len(rep.Buckets) != 12 {
+		t.Fatalf("got %d buckets, want 12: %+v", len(rep.Buckets), rep.Buckets)
 	}
 	for _, b := range rep.Buckets {
 		if b.Moved < 1 {
@@ -136,6 +145,12 @@ func TestIntegrationResealMovesEveryBucket(t *testing.T) {
 	}
 	if e, err := after.GetLinkRouteEdition(rt.Domain); err != nil || e == nil || !bytes.Equal(e.Key, linkKey) {
 		t.Errorf("route-only Floodgate key under the new secret = %+v, %v", e, err)
+	}
+	if e, err := after.GetLinkRouteEdition(rt.Domain); err != nil || e == nil || !bytes.Equal(e.MediaKey, linkMedia) {
+		t.Errorf("route-only media key under the new secret = %+v, %v", e, err)
+	}
+	if es, err := after.ListRouteEditions(f.server.ID); err != nil || len(es) != 1 || !bytes.Equal(es[0].MediaKey, srvMedia) {
+		t.Errorf("server media key under the new secret = %+v, %v", es, err)
 	}
 
 	got, ok, err := redisacl.LoadNodeSecret(after, secretAfter, f.node.ID)

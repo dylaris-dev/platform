@@ -135,6 +135,11 @@ func (s *PostgresStore) ResealAtRest(fromSecret, toSecret string) (*ResealReport
 		{modrinthPATPurpose, "modrinth_pats", "user_id", "ciphertext"},
 		{bedrockFloodgatePurpose, "bedrock_servers", "server_id", "floodgate_key_enc"},
 		{bedrockFloodgatePurpose, "link_route_editions", "domain", "floodgate_key_enc"},
+		// The Mode B media keys are sealed under the same key; left behind, every
+		// own-Geyser address goes dark after a rotation, and a re-save keeps the
+		// unreadable value (the upsert only fills an empty media_key_enc).
+		{bedrockFloodgatePurpose, "route_editions", "domain", "media_key_enc"},
+		{bedrockFloodgatePurpose, "link_route_editions", "domain", "media_key_enc"},
 		{dnsCredentialPurpose, "dns_accounts", "id", "enc_credentials"},
 		{remoteKitPurpose, "remote_link_kits", "node_id", "link_key"},
 	}
