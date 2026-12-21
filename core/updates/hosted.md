@@ -11,6 +11,25 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.21
+
+### Features
+- Bedrock: an address can now use your own Geyser instead of Geyser at Dylaris. Pick "Own Geyser" in the address's
+  Bedrock settings, enter where Geyser runs and paste the config lines the panel shows; players still join on port 19132.
+- Own Geyser works for servers on your own node and for route-only addresses. Players and traffic are counted as
+  usual, and your Geyser sees each player's real IP.
+- Before you switch: update your own node to 2026.12.18 or newer, which carries the Bedrock traffic. A route-only
+  link must be current; the panel says so if it is not.
+
+### Breaking
+- Nothing.
+
+### Security
+- Nothing.
+
+### Fixes
+- Nothing.
+
 ## 2026.12.17
 
 ### Features
