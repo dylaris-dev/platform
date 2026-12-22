@@ -12,6 +12,7 @@ import CpuPinningControl from './CpuPinningControl';
 import { useAppData } from '@/lib/AppDataContext';
 import { sortUsersForPicker } from '@/lib/userOrder';
 import { nodeLabel } from '@/lib/nodeLabel';
+import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter';
 import ModalPanel from '@/components/ui/ModalPanel';
 import ResourceSlider from '@/components/ResourceSlider';
 import { DISK_SCALE_GB, cpuScale, ramScale } from '@/lib/resourceSlider';
@@ -313,8 +314,13 @@ export default function CreateServerWizard({ isOpen, onClose, proxiesEnabled = t
                 </div>
 
                 {/* Progress */}
-                <div className="mx-6 mt-4 srv-meter-track" role="progressbar" aria-label="Create server progress" aria-valuemin={0} aria-valuemax={2} aria-valuenow={step}>
-                    <div className="srv-meter-fill" style={{ width: `${step * 50}%`, background: 'var(--accent)' }} />
+                {/* The track is width:100%, so the side gutter lives on a wrapper: as margin it pushed the bar 48px past the panel. */}
+                <div className="px-6 mt-4">
+                    <Meter value={step * 50} min={0} max={100} aria-label="Create server progress">
+                        <MeterTrack className="srv-meter-track">
+                            <MeterIndicator className="srv-meter-fill" style={{ background: 'var(--accent)' }} />
+                        </MeterTrack>
+                    </Meter>
                 </div>
 
                 {/* Body */}

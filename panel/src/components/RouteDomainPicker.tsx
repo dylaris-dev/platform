@@ -63,6 +63,29 @@ export function customDomainOk(d: string) {
 }
 
 /**
+ * The format warning for the current input, or null. The rules are unchanged;
+ * `touched` only decides WHEN the warning may appear (after the field was left).
+ */
+export function formatHint(a: {
+    mode: 'hoster' | 'custom' | 'legacy';
+    subdomain: string;
+    customDomain: string;
+    validation?: HosterValidation;
+    hosterDomains: string[];
+    touched: boolean;
+}): string | null {
+    if (!a.touched) return null;
+    if (a.mode === 'hoster' && a.subdomain && a.validation) {
+        if (!VALIDATION_REGEX[a.validation].test(a.subdomain.toLowerCase())) return `Allowed: ${VALIDATION_HINT[a.validation]}`;
+    } else if (a.mode === 'custom' && a.customDomain) {
+        const lower = normHost(a.customDomain);
+        if (!customDomainOk(lower)) return 'Format: yourdomain.com — up to 2 subdomain levels (e.g. play.mc.example.com)';
+        if (a.hosterDomains.some(d => lower === d || lower.endsWith('.' + d))) return `${lower} is on a hoster domain — use the subdomain picker instead.`;
+    }
+    return null;
+}
+
+/**
  * RouteDomainPicker is the user-facing domain entry for new routes.
  *
  * Renders one of three modes based on what the admin enabled:
@@ -80,6 +103,7 @@ export default function RouteDomainPicker({ value, onChange, onAvailabilityChang
     const [subdomain, setSubdomain] = useState('');
     const [hosterDomain, setHosterDomain] = useState('');
     const [customDomain, setCustomDomain] = useState('');
+    const [touched, setTouched] = useState(false);
 
     // Live availability state. The server endpoint is cheap; we still debounce
     // ~600ms so a fast typist doesn't fire one request per keystroke. A request
@@ -236,19 +260,10 @@ export default function RouteDomainPicker({ value, onChange, onAvailabilityChang
     const showHosterMode = hosters.length > 0;
     const showCustomMode = opts.customDomainsEnabled;
 
-    // Live validation hint
-    let hint: string | null = null;
-    if (mode === 'hoster' && subdomain && activeHoster) {
-        const ok = VALIDATION_REGEX[activeHoster.validation].test(subdomain.toLowerCase());
-        if (!ok) hint = `Allowed: ${VALIDATION_HINT[activeHoster.validation]}`;
-    } else if (mode === 'custom' && customDomain) {
-        const lower = normHost(customDomain);
-        if (!customDomainOk(lower)) {
-            hint = 'Format: yourdomain.com — up to 2 subdomain levels (e.g. play.mc.example.com)';
-        } else if (hosters.some(h => lower === h.domain || lower.endsWith('.' + h.domain))) {
-            hint = `${lower} is on a hoster domain — use the subdomain picker instead.`;
-        }
-    }
+    // Live validation hint, shown only once the field was left (blur): a
+    // half-typed name such as "play-" is invalid for a moment and would flash a
+    // warning at every keystroke.
+    const hint = formatHint({ mode, subdomain, customDomain, validation: activeHoster?.validation, hosterDomains: hosters.map(h => h.domain), touched });
 
     // Compute the live preview domain from the current picker state.
     const noDomainConfigured = !showHosterMode && !showCustomMode;
@@ -277,7 +292,7 @@ export default function RouteDomainPicker({ value, onChange, onAvailabilityChang
                 and at pill size "Custom Domain" read as a button that does
                 something rather than as the half you are not currently on. */}
             {!noDomainConfigured && showHosterMode && showCustomMode && (
-                <Tabs value={mode} onValueChange={v => { if (v != null) setMode(v as 'hoster' | 'custom'); }}>
+                <Tabs value={mode} onValueChange={v => { if (v != null) setMode(v as 'hoster' | 'custom'); setTouched(false); }}>
                 <TabsList aria-label="Address type" className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-(--base-03)">
                     {([
                         { id: 'hoster' as const, label: 'Subdomain', desc: 'On one of our domains', Icon: Server },
@@ -327,6 +342,7 @@ export default function RouteDomainPicker({ value, onChange, onAvailabilityChang
                         type="text"
                         value={subdomain}
                         onChange={e => setSubdomain(e.target.value.toLowerCase())}
+                        onBlur={() => setTouched(true)}
                         placeholder="play"
                         className="input-field text-sm w-28 min-w-0"
                     />
@@ -352,6 +368,7 @@ export default function RouteDomainPicker({ value, onChange, onAvailabilityChang
                                 type="text"
                                 value={customDomain}
                                 onChange={e => setCustomDomain(e.target.value.toLowerCase())}
+                                onBlur={() => setTouched(true)}
                                 placeholder="play.example.com"
                                 className="input-field flex-1 text-sm"
                             />
