@@ -63,6 +63,25 @@ type MigrationOrchestrator struct {
 	// movedBackups closes the backup runs the source node can no longer finish
 	// (BackupScheduler.CloseRunsOfMovedServer). Atomic for the same reason.
 	movedBackups atomic.Pointer[func(ctx context.Context, serverID int)]
+	// bedrock resets own Geyser routes of a server that left a BYON node.
+	// nil = not wired, skipped.
+	bedrock *BedrockService
+}
+
+// SetBedrock wires the Bedrock service. Call once at boot.
+func (o *MigrationOrchestrator) SetBedrock(b *BedrockService) { o.bedrock = b }
+
+// resetOwnEditions: own Geyser is only admitted on a BYON node, and a platform
+// node would start the customer's forwarder. Best-effort: the move has
+// happened, and the rows no longer read own once saved, so Reconcile cannot
+// bring it back.
+func (o *MigrationOrchestrator) resetOwnEditions(ctx context.Context, srv *models.Server, targetNode *models.Node) {
+	if o.bedrock == nil || targetNode.OwnerID != nil {
+		return
+	}
+	if err := o.bedrock.ResetOwnToEdge(ctx, srv.ID); err != nil {
+		log.Printf("migration %s: resetting own Geyser routes to the edge: %v", srv.UUID, err)
+	}
 }
 
 // SetPortsRehome wires the extra-port re-home a cutover runs for the target.
@@ -877,6 +896,7 @@ func (o *MigrationOrchestrator) finishCutover(ctx context.Context, srv *models.S
 	if fn := o.movedBackups.Load(); fn != nil {
 		(*fn)(context.Background(), srv.ID)
 	}
+	o.resetOwnEditions(context.Background(), srv, targetNode)
 	if err := RotateVoiceKey(ctx, o.store, o.redis, srv.ID); err != nil {
 		log.Printf("migration %s: rotating the voice key failed: %v", srv.UUID, err)
 	}

@@ -794,6 +794,7 @@ func main() {
 	migrationOrchestrator := services.NewMigrationOrchestrator(pgStore, redisClient, appState.Queue, appState.Gateway, cfg.ClusterSecret)
 	migrationOrchestrator.SetLeader(coreLeader)
 	migrationOrchestrator.SetOnMoving(sftpSync.SyncSoon)
+	migrationOrchestrator.SetBedrock(bedrockService)
 	migrationOrchestrator.SetConnection(appState.CoreStorage.ConnectionBackupBuilder())
 	migrationOrchestrator.Start(bgCtx)
 	appState.Migration = migrationOrchestrator

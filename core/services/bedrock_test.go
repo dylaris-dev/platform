@@ -40,6 +40,16 @@ func (f *bedrockFakeStore) ListLinkRouteEditions() ([]store.LinkRouteEdition, er
 
 func (f *bedrockFakeStore) ListRouteEditions(int) ([]store.RouteEdition, error) { return f.eds, nil }
 
+// SetRouteEdition mirrors the edge write: mode edge, no target.
+func (f *bedrockFakeStore) SetRouteEdition(_ int, domain string, java, bedrock bool) error {
+	for i := range f.eds {
+		if f.eds[i].Domain == domain {
+			f.eds[i].Java, f.eds[i].Bedrock, f.eds[i].Mode, f.eds[i].GeyserTarget = java, bedrock, BedrockModeEdge, ""
+		}
+	}
+	return nil
+}
+
 // No owner holds a managed plan here (see route_editions_managed_test.go).
 func (f *bedrockFakeStore) GetTrafficLimit(string, string, string) (*models.TrafficLimit, error) {
 	return nil, nil

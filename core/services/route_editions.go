@@ -53,6 +53,32 @@ func LinkRouteBedrockSubject(ownerID, domain string) string {
 	return trafficOwnerSubjectPrefix + ownerID + ":bedrock:" + domain
 }
 
+// ResetOwnToEdge turns every own route of a server back into Geyser at
+// Dylaris (Bedrock on, Java as stored) and republishes. For a server that
+// left a BYON node: own is only admitted on one, and our node must not start
+// the customer's forwarder. The publish also gives the server its Floodgate
+// key. Nothing to reset is not an error.
+func (b *BedrockService) ResetOwnToEdge(ctx context.Context, serverID int) error {
+	rows, err := b.store.ListRouteEditions(serverID)
+	if err != nil {
+		return fmt.Errorf("list route editions: %w", err)
+	}
+	reset := false
+	for _, r := range rows {
+		if r.Mode != BedrockModeOwn {
+			continue
+		}
+		if err := b.store.SetRouteEdition(serverID, r.Domain, r.Java, true); err != nil {
+			return fmt.Errorf("reset %s: %w", r.Domain, err)
+		}
+		reset = true
+	}
+	if !reset {
+		return nil
+	}
+	return b.PublishEditions(ctx, BedrockActive(ctx, b.flags))
+}
+
 // PublishEditions rewrites RouteEditionsKey from both tables in one MULTI, and
 // gives every server with a Bedrock route, and every route-only address with
 // a row, its Floodgate key. Keys are never

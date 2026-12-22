@@ -1,8 +1,10 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"dylaris-core/models"
+	"dylaris-core/store"
 	"dylaris-pkg/queue"
 	"encoding/json"
 	"errors"
@@ -506,6 +508,37 @@ func TestMigrationTransferReasonKeepsStorageDetailInTheLog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := migrationTransferReason(tc.err); got != tc.want {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A server that leaves a BYON node for a platform node gets its own Geyser
+// routes back on the edge; a move between BYON nodes keeps them.
+func TestMigrationResetOwnEditions(t *testing.T) {
+	owner := "owner-1"
+	for _, c := range []struct {
+		name     string
+		target   *models.Node
+		wantMode string
+	}{
+		{"byon to platform", &models.Node{}, BedrockModeEdge},
+		{"byon to byon", &models.Node{OwnerID: &owner}, BedrockModeOwn},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mr, rdb := newVoiceRedis(t)
+			fs := newBedrockFake()
+			fs.eds = []store.RouteEdition{{Domain: "own.example.com", ServerID: 7, ServerUUID: "uuid-7", Java: true,
+				Mode: BedrockModeOwn, GeyserTarget: "mc_uuid-7:19132", MediaKey: bytes.Repeat([]byte{0xcd}, 32)}}
+			o := NewMigrationOrchestrator(fs, rdb, nil, nil, "")
+			o.SetBedrock(NewBedrockService(fs, rdb))
+			o.resetOwnEditions(context.Background(), &models.Server{ID: 7, UUID: "uuid-7"}, c.target)
+			e := fs.eds[0]
+			if e.Mode != c.wantMode {
+				t.Fatalf("mode = %q, want %q", e.Mode, c.wantMode)
+			}
+			if c.wantMode == BedrockModeEdge && (!e.Bedrock || !e.Java || e.GeyserTarget != "" || !mr.Exists(FloodgateKeyRedisKey("uuid-7"))) {
+				t.Errorf("not reset to edge with Bedrock on and a key: %+v", e)
 			}
 		})
 	}
