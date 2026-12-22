@@ -11,6 +11,21 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.22
+
+### Features
+- Nothing.
+
+### Breaking
+- Nothing.
+
+### Security
+- Nothing.
+
+### Fixes
+- Bedrock: when a server moves from your own node to a Dylaris node, an address on Own Geyser switches back to
+  Geyser at Dylaris and stays reachable for Bedrock players. Remove your own Geyser from the server after the move.
+
 ## 2026.12.21
 
 ### Features
