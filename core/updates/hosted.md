@@ -11,6 +11,21 @@ Newest release first. The format is fixed and checked in CI - see the
 
 <!-- Everything in this file is English, including text dictated in German. -->
 
+## 2026.12.22.2
+
+### Features
+- Nothing.
+
+### Breaking
+- Nothing.
+
+### Security
+- Nothing.
+
+### Fixes
+- Creating a server: the progress bar stays inside the dialog, and the address field shows a format hint only after
+  you leave the field instead of while you type.
+
 ## 2026.12.22
 
 ### Features
